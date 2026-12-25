@@ -1,5 +1,4 @@
 pub mod bios;
-pub mod dsi;
 pub mod gba;
 pub mod nds;
 pub mod settings;

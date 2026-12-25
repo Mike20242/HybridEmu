@@ -1,7 +1,6 @@
 use std::path::Path;
 
-use crate::bios::{DsBiosSet, DsiBiosSet};
-use crate::dsi::DsiSystem;
+use crate::bios::DsBiosSet;
 use crate::gba::Gba;
 use crate::nds::gpu2d::{SCREEN_H, SCREEN_W};
 use crate::nds::Nds;
@@ -9,7 +8,6 @@ use crate::nds::Nds;
 enum ActiveCore {
     Nds(Box<Nds>),
     Gba(Box<Gba>),
-    Dsi(Box<DsiSystem>),
 }
 
 pub struct HybridSystem {
@@ -27,27 +25,13 @@ impl HybridSystem {
         }
     }
 
-    pub fn new_dsi(dsi_bios: DsiBiosSet) -> Self {
-        Self {
-            core: ActiveCore::Dsi(Box::new(DsiSystem::new(dsi_bios))),
-            gba_bios: None,
-            frame_buf: vec![0u32; SCREEN_W * SCREEN_H * 2],
-        }
-    }
-
     pub fn is_gba_mode(&self) -> bool {
         matches!(self.core, ActiveCore::Gba(_))
     }
 
-    pub fn is_dsi_mode(&self) -> bool {
-        matches!(self.core, ActiveCore::Dsi(_))
-    }
-
     pub fn set_rtc_utc_offset_secs(&mut self, offset_secs: i64) {
-        match &mut self.core {
-            ActiveCore::Nds(nds) => nds.set_rtc_utc_offset_secs(offset_secs),
-            ActiveCore::Dsi(dsi) => dsi.set_rtc_utc_offset_secs(offset_secs),
-            ActiveCore::Gba(_) => {}
+        if let ActiveCore::Nds(nds) = &mut self.core {
+            nds.set_rtc_utc_offset_secs(offset_secs);
         }
     }
 
@@ -75,10 +59,8 @@ impl HybridSystem {
     }
 
     pub fn set_touch(&mut self, down: bool, x: u8, y: u8) {
-        match &mut self.core {
-            ActiveCore::Nds(nds) => nds.set_touch(down, x, y),
-            ActiveCore::Dsi(dsi) => dsi.set_touch(down, x, y),
-            ActiveCore::Gba(_) => {}
+        if let ActiveCore::Nds(nds) = &mut self.core {
+            nds.set_touch(down, x, y);
         }
     }
 
@@ -86,7 +68,6 @@ impl HybridSystem {
         match &mut self.core {
             ActiveCore::Nds(nds) => nds.set_keys(mask),
             ActiveCore::Gba(gba) => gba.set_keys(mask),
-            ActiveCore::Dsi(dsi) => dsi.set_keys(mask),
         }
     }
 
@@ -108,10 +89,6 @@ impl HybridSystem {
                 gba.run_frame();
                 None
             }
-            ActiveCore::Dsi(dsi) => {
-                dsi.run_frame();
-                None
-            }
         };
 
         if let Some((rom, gba_on_top)) = switch_to_gba {
@@ -124,7 +101,6 @@ impl HybridSystem {
         match &self.core {
             ActiveCore::Nds(nds) => nds.copy_combined_frame(dst),
             ActiveCore::Gba(gba) => gba.copy_combined_frame(dst),
-            ActiveCore::Dsi(dsi) => dsi.copy_combined_frame(dst),
         }
     }
 
@@ -136,7 +112,6 @@ impl HybridSystem {
         match &self.core {
             ActiveCore::Nds(nds) => nds.copy_combined_frame(&mut self.frame_buf),
             ActiveCore::Gba(gba) => gba.copy_combined_frame(&mut self.frame_buf),
-            ActiveCore::Dsi(dsi) => dsi.copy_combined_frame(&mut self.frame_buf),
         }
         // Safe: u32 and i32 have identical size and alignment (4 bytes).
         unsafe { std::slice::from_raw_parts(self.frame_buf.as_ptr() as *const i32, total) }
@@ -155,7 +130,6 @@ impl HybridSystem {
         match &mut self.core {
             ActiveCore::Nds(nds) => nds.drain_audio(dst),
             ActiveCore::Gba(gba) => gba.drain_audio(dst),
-            ActiveCore::Dsi(dsi) => dsi.drain_audio(dst),
         }
     }
 }

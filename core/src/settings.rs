@@ -38,16 +38,9 @@ impl Default for LocalMultiplayer {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DsiSdCard {
-    pub enabled: bool,
-    pub image_path: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EmulatorSettings {
     pub boot_mode: BootMode,
     pub local_multiplayer: LocalMultiplayer,
-    pub dsi_sd_card: DsiSdCard,
     pub button_skin: ButtonSkin,
     pub display_filter: DisplayFilter,
 }

@@ -6,8 +6,8 @@ use jni::sys::{jboolean, jint, jlong, jstring, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::bios::{
-    extract_ds_archive, extract_dsi_archive, load_ds_archive, load_ds_dir, load_dsi_dir,
-    validate_ds_archive, validate_dsi_archive, validate_gba_bios, GBA_BIOS_SIZE,
+    extract_ds_archive, load_ds_archive, load_ds_dir, validate_ds_archive, validate_gba_bios,
+    GBA_BIOS_SIZE,
 };
 use crate::splash::SplashAnim;
 use crate::system::HybridSystem;
@@ -61,7 +61,7 @@ fn extract_archive(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_hybridemu_MainActivity_validateDsZip(
+pub extern "system" fn Java_com_hybridemu_SettingsActivity_validateDsZip(
     env: JNIEnv,
     _this: JObject,
     path: JString,
@@ -70,16 +70,7 @@ pub extern "system" fn Java_com_hybridemu_MainActivity_validateDsZip(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_hybridemu_MainActivity_validateDsiZip(
-    env: JNIEnv,
-    _this: JObject,
-    path: JString,
-) -> jstring {
-    validate_path(env, path, validate_dsi_archive)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_hybridemu_MainActivity_extractDsZip(
+pub extern "system" fn Java_com_hybridemu_SettingsActivity_extractDsZip(
     env: JNIEnv,
     _this: JObject,
     zip_path: JString,
@@ -89,17 +80,7 @@ pub extern "system" fn Java_com_hybridemu_MainActivity_extractDsZip(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_hybridemu_MainActivity_extractDsiZip(
-    env: JNIEnv,
-    _this: JObject,
-    zip_path: JString,
-    out_dir: JString,
-) -> jstring {
-    extract_archive(env, zip_path, out_dir, extract_dsi_archive)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_hybridemu_MainActivity_validateGbaBios(
+pub extern "system" fn Java_com_hybridemu_SettingsActivity_validateGbaBios(
     env: JNIEnv,
     _this: JObject,
     path: JString,
@@ -141,34 +122,6 @@ pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeCreate(
         Ok(bios) => {
             set_last_error("");
             let mut sys = Box::new(HybridSystem::new(bios, gba_bios));
-            sys.set_rtc_utc_offset_secs(utc_offset_secs as i64);
-            Box::into_raw(sys) as jlong
-        }
-        Err(error) => {
-            set_last_error(error);
-            0
-        }
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeCreateDsi(
-    mut env: JNIEnv,
-    _this: JObject,
-    dsi_dir_arg: JString,
-    utc_offset_secs: jint,
-) -> jlong {
-    let dir_str = match env.get_string(&dsi_dir_arg) {
-        Ok(value) => value.to_string_lossy().into_owned(),
-        Err(error) => {
-            set_last_error(format!("Could not read DSi BIOS directory: {error}"));
-            return 0;
-        }
-    };
-    match load_dsi_dir(Path::new(&dir_str)) {
-        Ok(bios) => {
-            set_last_error("");
-            let mut sys = Box::new(HybridSystem::new_dsi(bios));
             sys.set_rtc_utc_offset_secs(utc_offset_secs as i64);
             Box::into_raw(sys) as jlong
         }
@@ -222,23 +175,6 @@ pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeIsGbaMode(
     }
     let sys = unsafe { &*(handle as *const HybridSystem) };
     if sys.is_gba_mode() {
-        1
-    } else {
-        0
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeIsDsiMode(
-    _env: JNIEnv,
-    _this: JObject,
-    handle: jlong,
-) -> jboolean {
-    if handle == 0 {
-        return 0;
-    }
-    let sys = unsafe { &*(handle as *const HybridSystem) };
-    if sys.is_dsi_mode() {
         1
     } else {
         0

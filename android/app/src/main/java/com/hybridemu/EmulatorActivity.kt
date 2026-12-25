@@ -41,7 +41,6 @@ class EmulatorActivity : Activity() {
     private lateinit var fpsLabel: TextView
     private var displayFilter: Int = 0
     private var buttonSkin: Int = 0
-    private var isDsiLaunch: Boolean = false
     private var gbaCartPath: String = ""
     @Volatile private var keyMask: Int = 0
     @Volatile private var touchDown: Boolean = false
@@ -60,16 +59,11 @@ class EmulatorActivity : Activity() {
         )
         displayFilter = intent.getIntExtra(EXTRA_DISPLAY_FILTER, 0)
         buttonSkin = intent.getIntExtra(EXTRA_BUTTON_SKIN, 0)
-        isDsiLaunch = intent.getBooleanExtra(EXTRA_IS_DSI, false)
 
         buildUi()
         hideSystemBars()
 
-        nativeHandle = if (isDsiLaunch) {
-            nativeCreateDsi(dsZipPath, utcOffsetSecs)
-        } else {
-            nativeCreate(dsZipPath, gbaBiosPath, utcOffsetSecs)
-        }
+        nativeHandle = nativeCreate(dsZipPath, gbaBiosPath, utcOffsetSecs)
         if (nativeHandle == 0L) {
             val err = nativeLastError().ifEmpty { "Failed to load BIOS files." }
             Toast.makeText(this, err, Toast.LENGTH_LONG).show()
@@ -77,9 +71,7 @@ class EmulatorActivity : Activity() {
             return
         }
 
-        if (isDsiLaunch) {
-            fpsLabel.text = "DSI (EXP) • -- FPS"
-        } else if (gbaCartPath.isNotEmpty()) {
+        if (gbaCartPath.isNotEmpty()) {
             fpsLabel.text = "Loading GBA cartridge…"
         }
         audioTrack = createAudioTrack()
@@ -287,7 +279,6 @@ class EmulatorActivity : Activity() {
 
             var audioSamples = 0
             var isGba = false
-            var isDsi = false
             synchronized(frameLock) {
                 if (nativeHandle != 0L) {
                     nativeSetTouch(nativeHandle, touchDown, touchX, touchY)
@@ -295,7 +286,6 @@ class EmulatorActivity : Activity() {
                     nativeStepFrame(nativeHandle, pixels)
                     audioSamples = nativeDrainAudio(nativeHandle, audioBuf)
                     isGba = nativeIsGbaMode(nativeHandle)
-                    isDsi = nativeIsDsiMode(nativeHandle)
                 }
             }
 
@@ -313,11 +303,7 @@ class EmulatorActivity : Activity() {
                 val fps = frames
                 frames = 0
                 lastFpsTime = now
-                val label = when {
-                    isDsi -> "DSI (EXP)"
-                    isGba -> "GBA MODE"
-                    else -> "DS BIOS"
-                }
+                val label = if (isGba) "GBA MODE" else "DS BIOS"
                 runOnUiThread {
                     fpsLabel.text = "$label • $fps FPS"
                 }
@@ -1080,13 +1066,8 @@ class EmulatorActivity : Activity() {
         gbaBiosPath: String,
         utcOffsetSecs: Int
     ): Long
-    private external fun nativeCreateDsi(
-        dsiDirPath: String,
-        utcOffsetSecs: Int
-    ): Long
     private external fun nativeInsertGbaCart(handle: Long, romPath: String): String
     private external fun nativeIsGbaMode(handle: Long): Boolean
-    private external fun nativeIsDsiMode(handle: Long): Boolean
     private external fun nativeLastError(): String
     private external fun nativeDestroy(handle: Long)
     private external fun nativeStepFrame(handle: Long, pixels: IntArray)
@@ -1096,7 +1077,6 @@ class EmulatorActivity : Activity() {
 
     companion object {
         const val EXTRA_DS_ZIP_PATH = "ds_zip_path"
-        const val EXTRA_IS_DSI = "is_dsi"
         const val EXTRA_GBA_BIOS_PATH = "gba_bios_path"
         const val EXTRA_GBA_CART_PATH = "gba_cart_path"
         const val EXTRA_UTC_OFFSET_SECS = "utc_offset_secs"
