@@ -405,15 +405,28 @@ impl GbaApu {
             self.ch3.wave_ram[idx] = val;
             return;
         }
+        // SOUNDCNT_H (0x82..=0x83) and SOUNDBIAS (0x88..=0x89) remain writable
+        // even when PSG master enable (SOUNDCNT_X bit 7) is cleared.
+        if off == 0x82 || off == 0x83 {
+            let cur = self.soundcnt_h;
+            let next = if off == 0x82 {
+                (cur & 0xFF00) | val as u16
+            } else {
+                (cur & 0x00FF) | ((val as u16) << 8)
+            };
+            self.write_cnt_h(next);
+            return;
+        }
+        if off == 0x88 || off == 0x89 {
+            let cur = self.soundbias;
+            self.soundbias = if off == 0x88 {
+                (cur & 0xFF00) | val as u16
+            } else {
+                (cur & 0x00FF) | ((val as u16) << 8)
+            };
+            return;
+        }
         if (self.soundcnt_x & 0x80) == 0 {
-            if off == 0x88 || off == 0x89 {
-                let cur = self.soundbias;
-                self.soundbias = if off == 0x88 {
-                    (cur & 0xFF00) | val as u16
-                } else {
-                    (cur & 0x00FF) | ((val as u16) << 8)
-                };
-            }
             return;
         }
         match off {
@@ -518,13 +531,18 @@ impl GbaApu {
             let was = (self.soundcnt_x & 0x80) != 0;
             self.soundcnt_x = val & 0x80;
             if was && (val & 0x80) == 0 {
+                // Per GBATEK, disabling SOUNDCNT_X bit 7 resets PSG registers
+                // (0x60..=0x81) while leaving Direct Sound SOUNDCNT_H intact.
                 self.ch1.enabled = false;
                 self.ch2.enabled = false;
                 self.ch3.enabled = false;
                 self.ch4.enabled = false;
                 self.soundcnt_l = 0;
-                self.soundcnt_h = 0;
             }
+            return;
+        }
+        if off == 0x82 {
+            self.write_cnt_h(val);
             return;
         }
         if off == 0x88 {
@@ -606,6 +624,22 @@ impl GbaApu {
             0x80 => self.soundcnt_l = val,
             0x82 => self.write_cnt_h(val),
             _ => {}
+        }
+    }
+
+    pub fn write_fifo_a16(&mut self, val: u16) {
+        for b in val.to_le_bytes() {
+            if self.fifo_a.len() < 32 {
+                self.fifo_a.push_back(b as i8);
+            }
+        }
+    }
+
+    pub fn write_fifo_b16(&mut self, val: u16) {
+        for b in val.to_le_bytes() {
+            if self.fifo_b.len() < 32 {
+                self.fifo_b.push_back(b as i8);
+            }
         }
     }
 

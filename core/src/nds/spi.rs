@@ -130,6 +130,26 @@ impl Spi {
         self.touch_down
     }
 
+    /// Reads the active DS firmware user settings slot (`+0x64` bit 1) to determine
+    /// whether GBA mode should display on the top screen (`false` = bottom touch screen).
+    pub fn gba_on_top(&self) -> bool {
+        if self.firmware.len() < 0x400 {
+            return true;
+        }
+        let slot0 = self.firmware.len() - 0x200;
+        let slot1 = slot0 + 0x100;
+        let c0 = u16::from_le_bytes([self.firmware[slot0 + 0x70], self.firmware[slot0 + 0x71]]);
+        let c1 = u16::from_le_bytes([self.firmware[slot1 + 0x70], self.firmware[slot1 + 0x71]]);
+        let off = if c1 == ((c0.wrapping_add(1)) & 0x7F) || c1.wrapping_sub(c0) == 1 {
+            slot1
+        } else {
+            slot0
+        };
+        let flags = u16::from_le_bytes([self.firmware[off + 0x64], self.firmware[off + 0x65]]);
+        // Bit 1: 0 = Upper (top) screen, 1 = Lower (touch) screen.
+        (flags & 0x0002) == 0
+    }
+
     pub fn read_cnt(&self) -> u16 {
         self.cnt & !0x80 // Not busy
     }

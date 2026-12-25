@@ -41,6 +41,7 @@ class EmulatorActivity : Activity() {
     private lateinit var fpsLabel: TextView
     private var displayFilter: Int = 0
     private var buttonSkin: Int = 0
+    private var isDsiLaunch: Boolean = false
     private var gbaCartPath: String = ""
     @Volatile private var keyMask: Int = 0
     @Volatile private var touchDown: Boolean = false
@@ -59,19 +60,26 @@ class EmulatorActivity : Activity() {
         )
         displayFilter = intent.getIntExtra(EXTRA_DISPLAY_FILTER, 0)
         buttonSkin = intent.getIntExtra(EXTRA_BUTTON_SKIN, 0)
+        isDsiLaunch = intent.getBooleanExtra(EXTRA_IS_DSI, false)
 
         buildUi()
         hideSystemBars()
 
-        nativeHandle = nativeCreate(dsZipPath, gbaBiosPath, utcOffsetSecs)
+        nativeHandle = if (isDsiLaunch) {
+            nativeCreateDsi(dsZipPath, utcOffsetSecs)
+        } else {
+            nativeCreate(dsZipPath, gbaBiosPath, utcOffsetSecs)
+        }
         if (nativeHandle == 0L) {
-            val err = nativeLastError().ifEmpty { "Failed to load DS BIOS archive." }
+            val err = nativeLastError().ifEmpty { "Failed to load BIOS files." }
             Toast.makeText(this, err, Toast.LENGTH_LONG).show()
             finish()
             return
         }
 
-        if (gbaCartPath.isNotEmpty()) {
+        if (isDsiLaunch) {
+            fpsLabel.text = "DSI (EXP) • -- FPS"
+        } else if (gbaCartPath.isNotEmpty()) {
             fpsLabel.text = "Loading GBA cartridge…"
         }
         audioTrack = createAudioTrack()
@@ -272,13 +280,14 @@ class EmulatorActivity : Activity() {
         val targetFrameNs = 16_715_000L // ~59.826 Hz
         var frames = 0
         var lastFpsTime = System.nanoTime()
+        var nextDeadline = lastFpsTime
 
         while (running) {
-            val start = System.nanoTime()
             if (nativeHandle == 0L) break
 
             var audioSamples = 0
             var isGba = false
+            var isDsi = false
             synchronized(frameLock) {
                 if (nativeHandle != 0L) {
                     nativeSetTouch(nativeHandle, touchDown, touchX, touchY)
@@ -286,6 +295,7 @@ class EmulatorActivity : Activity() {
                     nativeStepFrame(nativeHandle, pixels)
                     audioSamples = nativeDrainAudio(nativeHandle, audioBuf)
                     isGba = nativeIsGbaMode(nativeHandle)
+                    isDsi = nativeIsDsiMode(nativeHandle)
                 }
             }
 
@@ -303,19 +313,25 @@ class EmulatorActivity : Activity() {
                 val fps = frames
                 frames = 0
                 lastFpsTime = now
-                val label = if (isGba) "GBA MODE" else "DS BIOS"
+                val label = when {
+                    isDsi -> "DSI (EXP)"
+                    isGba -> "GBA MODE"
+                    else -> "DS BIOS"
+                }
                 runOnUiThread {
                     fpsLabel.text = "$label • $fps FPS"
                 }
             }
 
-            val elapsed = System.nanoTime() - start
-            val sleepNs = targetFrameNs - elapsed
+            nextDeadline += targetFrameNs
+            val sleepNs = nextDeadline - System.nanoTime()
             if (sleepNs > 1_000_000L) {
                 try {
                     Thread.sleep(sleepNs / 1_000_000L, (sleepNs % 1_000_000L).toInt())
                 } catch (_: InterruptedException) {
                 }
+            } else if (sleepNs < -targetFrameNs * 2) {
+                nextDeadline = System.nanoTime()
             }
         }
     }
@@ -490,34 +506,46 @@ class EmulatorActivity : Activity() {
             if (w <= 0 || h <= 0) return
 
             // Reserve slim margin at top for Back + mode/FPS overlay.
-            val topSafe = (h * 0.055f).coerceIn(48f, 92f)
-            val padX = (w * 0.014f).coerceAtLeast(6f)
-            val padBot = (h * 0.018f).coerceAtLeast(10f)
+            val topSafe = (h * 0.048f).coerceIn(48f, 84f)
+            val padX = (w * 0.012f).coerceAtLeast(6f)
+            val padBot = (h * 0.010f).coerceAtLeast(6f)
             val availW = (w - padX * 2f).coerceAtLeast(100f)
             val availH = (h - topSafe - padBot).coerceAtLeast(100f)
 
-            // Proportional DS Lite clamshell units (matching reference photo).
-            val ratioHToW = 1.24f
-            val shellW = min(availW, availH / ratioHToW)
-            val shellH = shellW * ratioHToW
+            val isPortrait = h > w
+            val shellW: Float
+            val shellH: Float
+            if (isPortrait) {
+                // Full-resolution portrait fit: fills the phone height & width seamlessly.
+                shellW = availW
+                shellH = availH
+            } else {
+                // Classic clamshell aspect ratio in landscape.
+                val ratioHToW = 1.24f
+                shellW = min(availW, availH / ratioHToW)
+                shellH = shellW * ratioHToW
+            }
             val shellLeft = (w - shellW) * 0.5f
             val shellTop = topSafe + (availH - shellH) * 0.5f
             val shellRight = shellLeft + shellW
 
             shellCorner = shellW * 0.045f
-            bezelCorner = shellW * 0.012f
+            bezelCorner = shellW * 0.016f
 
-            val hingeGap = shellH * 0.011f
-            val hingeH = shellH * 0.064f
-            val upperH = (shellH - hingeGap - hingeH) * 0.485f
-            val lowerBodyH = (shellH - hingeGap - hingeH) * 0.515f
+            val hingeGap = (shellH * 0.006f).coerceIn(4f, 10f)
+            val hingeH = if (isPortrait) (shellH * 0.048f).coerceIn(52f, 80f) else shellH * 0.064f
+            val upperH = if (isPortrait) {
+                (shellH - hingeGap - hingeH) * 0.405f
+            } else {
+                (shellH - hingeGap - hingeH) * 0.485f
+            }
+            val lowerBodyH = shellH - hingeGap - hingeH - upperH
 
             upperShell.set(shellLeft, shellTop, shellRight, shellTop + upperH)
             val hingeTop = upperShell.bottom + hingeGap
             hingeBar.set(shellLeft, hingeTop, shellRight, hingeTop + hingeH)
             lowerShell.set(shellLeft, hingeTop, shellRight, hingeTop + hingeH + lowerBodyH)
 
-            // Rounded outer silhouettes matching the clamshell photo
             upperPath.reset()
             upperPath.addRoundRect(
                 upperShell,
@@ -531,58 +559,101 @@ class EmulatorActivity : Activity() {
                 Path.Direction.CW
             )
 
-            // Screen dimensions: 58% of shell width leaves generous side wings (~130px on 720px phone)
-            val lcdW = shellW * 0.575f
-            val lcdH = lcdW * (SCREEN_H.toFloat() / SCREEN_W.toFloat())
-            val bezelPadX = shellW * 0.022f
-            val bezelPadY = shellW * 0.022f
-            val bezelW = lcdW + bezelPadX * 2f
-            val bezelH = lcdH + bezelPadY * 2f
             val centerX = (shellLeft + shellRight) * 0.5f
+            val fLcdW: Float
+            val fLcdH: Float
+            val bezelPadX: Float
+            val bezelPadY: Float
+            val fBezelW: Float
+            val fBezelH: Float
 
-            // Cap bezel height if upper shell is tight in extreme aspect ratios
-            val maxBezelHUpper = upperShell.height() * 0.84f
-            val finalScale = if (bezelH > maxBezelHUpper) maxBezelHUpper / bezelH else 1f
-            val fLcdW = lcdW * finalScale
-            val fLcdH = lcdH * finalScale
-            val fBezelW = fLcdW + bezelPadX * 2f * finalScale
-            val fBezelH = fLcdH + bezelPadY * 2f * finalScale
+            if (isPortrait) {
+                // Maximize crisp DS screens to match tall modern phone aspect ratios.
+                val maxByW = shellW * 0.80f
+                val maxByH = (upperShell.height() * 0.82f) * (SCREEN_W.toFloat() / SCREEN_H.toFloat())
+                fLcdW = min(maxByW, maxByH)
+                fLcdH = fLcdW * (SCREEN_H.toFloat() / SCREEN_W.toFloat())
+                bezelPadX = shellW * 0.020f
+                bezelPadY = shellW * 0.020f
+                fBezelW = fLcdW + bezelPadX * 2f
+                fBezelH = fLcdH + bezelPadY * 2f
 
-            topBezel.set(
-                centerX - fBezelW * 0.5f,
-                upperShell.centerY() - fBezelH * 0.5f + upperShell.height() * 0.015f,
-                centerX + fBezelW * 0.5f,
-                upperShell.centerY() + fBezelH * 0.5f + upperShell.height() * 0.015f
-            )
-            topDst.set(
-                topBezel.centerX() - fLcdW * 0.5f,
-                topBezel.centerY() - fLcdH * 0.5f,
-                topBezel.centerX() + fLcdW * 0.5f,
-                topBezel.centerY() + fLcdH * 0.5f
-            )
+                topBezel.set(
+                    centerX - fBezelW * 0.5f,
+                    upperShell.centerY() - fBezelH * 0.5f,
+                    centerX + fBezelW * 0.5f,
+                    upperShell.centerY() + fBezelH * 0.5f
+                )
+                topDst.set(
+                    topBezel.centerX() - fLcdW * 0.5f,
+                    topBezel.centerY() - fLcdH * 0.5f,
+                    topBezel.centerX() + fLcdW * 0.5f,
+                    topBezel.centerY() + fLcdH * 0.5f
+                )
 
-            val lowerControlsCenterY = hingeBar.bottom + (lowerShell.bottom - hingeBar.bottom) * 0.5f
-            botBezel.set(
-                centerX - fBezelW * 0.5f,
-                lowerControlsCenterY - fBezelH * 0.5f,
-                centerX + fBezelW * 0.5f,
-                lowerControlsCenterY + fBezelH * 0.5f
-            )
-            botDst.set(
-                botBezel.centerX() - fLcdW * 0.5f,
-                botBezel.centerY() - fLcdH * 0.5f,
-                botBezel.centerX() + fLcdW * 0.5f,
-                botBezel.centerY() + fLcdH * 0.5f
-            )
+                val botScreenTop = hingeBar.bottom + (lowerShell.height() - hingeH) * 0.045f
+                botBezel.set(
+                    centerX - fBezelW * 0.5f,
+                    botScreenTop,
+                    centerX + fBezelW * 0.5f,
+                    botScreenTop + fBezelH
+                )
+                botDst.set(
+                    botBezel.centerX() - fLcdW * 0.5f,
+                    botBezel.centerY() - fLcdH * 0.5f,
+                    botBezel.centerX() + fLcdW * 0.5f,
+                    botBezel.centerY() + fLcdH * 0.5f
+                )
 
-            wingW = (topBezel.left - shellLeft).coerceAtLeast(40f)
+                wingW = (topBezel.left - shellLeft).coerceAtLeast(36f)
+            } else {
+                val lcdW = shellW * 0.575f
+                val lcdH = lcdW * (SCREEN_H.toFloat() / SCREEN_W.toFloat())
+                val rawPad = shellW * 0.022f
+                val rawBezelH = lcdH + rawPad * 2f
+                val maxBezelHUpper = upperShell.height() * 0.84f
+                val finalScale = if (rawBezelH > maxBezelHUpper) maxBezelHUpper / rawBezelH else 1f
+                fLcdW = lcdW * finalScale
+                fLcdH = lcdH * finalScale
+                bezelPadX = rawPad * finalScale
+                bezelPadY = rawPad * finalScale
+                fBezelW = fLcdW + bezelPadX * 2f
+                fBezelH = fLcdH + bezelPadY * 2f
+
+                topBezel.set(
+                    centerX - fBezelW * 0.5f,
+                    upperShell.centerY() - fBezelH * 0.5f + upperShell.height() * 0.015f,
+                    centerX + fBezelW * 0.5f,
+                    upperShell.centerY() + fBezelH * 0.5f + upperShell.height() * 0.015f
+                )
+                topDst.set(
+                    topBezel.centerX() - fLcdW * 0.5f,
+                    topBezel.centerY() - fLcdH * 0.5f,
+                    topBezel.centerX() + fLcdW * 0.5f,
+                    topBezel.centerY() + fLcdH * 0.5f
+                )
+                val lowerControlsCenterY = hingeBar.bottom + (lowerShell.bottom - hingeBar.bottom) * 0.5f
+                botBezel.set(
+                    centerX - fBezelW * 0.5f,
+                    lowerControlsCenterY - fBezelH * 0.5f,
+                    centerX + fBezelW * 0.5f,
+                    lowerControlsCenterY + fBezelH * 0.5f
+                )
+                botDst.set(
+                    botBezel.centerX() - fLcdW * 0.5f,
+                    botBezel.centerY() - fLcdH * 0.5f,
+                    botBezel.centerX() + fLcdW * 0.5f,
+                    botBezel.centerY() + fLcdH * 0.5f
+                )
+                wingW = (topBezel.left - shellLeft).coerceAtLeast(40f)
+            }
 
             // Shoulder caps (L on left, R on right of hinge bar)
-            val capW = (wingW * 0.96f).coerceAtLeast(60f)
+            val capW = if (isPortrait) (shellW * 0.22f) else (wingW * 0.96f).coerceAtLeast(60f)
             lRect.set(shellLeft, hingeBar.top, shellLeft + capW, hingeBar.bottom)
             rRect.set(shellRight - capW, hingeBar.top, shellRight, hingeBar.bottom)
-            lHit.set(lRect.left - 8f, lRect.top - hingeH * 0.45f, lRect.right + 12f, lRect.bottom + hingeH * 0.3f)
-            rHit.set(rRect.left - 12f, rRect.top - hingeH * 0.45f, rRect.right + 8f, rRect.bottom + hingeH * 0.3f)
+            lHit.set(lRect.left - 8f, lRect.top - hingeH * 0.45f, lRect.right + 14f, lRect.bottom + hingeH * 0.35f)
+            rHit.set(rRect.left - 14f, rRect.top - hingeH * 0.45f, rRect.right + 8f, rRect.bottom + hingeH * 0.35f)
 
             lPath.reset()
             lPath.addRoundRect(
@@ -597,20 +668,20 @@ class EmulatorActivity : Activity() {
                 Path.Direction.CW
             )
 
-            // Twin vertical status LEDs on R shoulder cap (matching photo)
-            val ledW = (capW * 0.085f).coerceIn(5f, 12f)
-            val ledH = (hingeH * 0.62f).coerceIn(14f, 40f)
+            // Twin vertical status LEDs on R shoulder cap
+            val ledW = (capW * 0.080f).coerceIn(6f, 13f)
+            val ledH = (hingeH * 0.58f).coerceIn(16f, 40f)
             val ledGap = ledW * 0.55f
             val ledCx = rRect.centerX() - capW * 0.04f
             val ledCy = rRect.centerY()
             ledCharge.set(ledCx - ledGap * 0.5f - ledW, ledCy - ledH * 0.5f, ledCx - ledGap * 0.5f, ledCy + ledH * 0.5f)
             ledPower.set(ledCx + ledGap * 0.5f, ledCy - ledH * 0.5f, ledCx + ledGap * 0.5f + ledW, ledCy + ledH * 0.5f)
 
-            // 6-dot speaker grilles (2 rows x 3 columns flanking top screen)
+            // 6-dot speaker grilles flanking upper screen (2 rows x 3 cols)
             speakerDots.clear()
-            speakerDotR = (wingW * 0.032f).coerceIn(2.5f, 7f)
-            val spColGap = speakerDotR * 4.4f
-            val spRowGap = speakerDotR * 4.4f
+            speakerDotR = (wingW * 0.062f).coerceIn(3f, 6.5f)
+            val spColGap = speakerDotR * 3.4f
+            val spRowGap = speakerDotR * 3.6f
             val spLeftCx = shellLeft + wingW * 0.5f
             val spRightCx = shellRight - wingW * 0.5f
             val spCy = topBezel.centerY()
@@ -622,13 +693,71 @@ class EmulatorActivity : Activity() {
                 }
             }
 
-            // Plus-shaped D-Pad centered in left lower wing
-            dpadCx = shellLeft + wingW * 0.5f
-            dpadCy = botBezel.centerY() - botBezel.height() * 0.04f
-            val dpadOuter = (wingW * 0.78f).coerceAtLeast(60f)
-            dpadArmLen = dpadOuter * 0.5f
-            dpadArmThick = dpadOuter * 0.32f
-            dpadHitR = dpadArmLen * 1.4f
+            if (isPortrait) {
+                // Spacious ergonomic thumb deck directly beneath the large bottom touch LCD.
+                val deckTop = botBezel.bottom + shellH * 0.012f
+                val deckBot = lowerShell.bottom - shellH * 0.016f
+                val deckH = (deckBot - deckTop).coerceAtLeast(120f)
+                val deckCy = (deckTop + deckBot) * 0.5f
+
+                // Large plus-shaped D-Pad on lower left
+                val dpadOuter = min(shellW * 0.28f, deckH * 0.72f)
+                dpadCx = shellLeft + shellW * 0.22f
+                dpadCy = deckCy
+                dpadArmLen = dpadOuter * 0.5f
+                dpadArmThick = dpadOuter * 0.32f
+                dpadHitR = dpadArmLen * 1.38f
+
+                // Large glossy diamond ABXY on lower right
+                val abxySpread = min(shellW * 0.095f, deckH * 0.24f)
+                val abxyR = (abxySpread * 0.52f).coerceIn(18f, 36f)
+                val abxyHitR = abxySpread * 0.74f
+                val rightCx = shellRight - shellW * 0.22f
+                abxyBtns[0].apply { cx = rightCx; cy = deckCy - abxySpread; r = abxyR; hitR = abxyHitR } // X
+                abxyBtns[1].apply { cx = rightCx - abxySpread; cy = deckCy; r = abxyR; hitR = abxyHitR } // Y
+                abxyBtns[2].apply { cx = rightCx + abxySpread; cy = deckCy; r = abxyR; hitR = abxyHitR } // A
+                abxyBtns[3].apply { cx = rightCx; cy = deckCy + abxySpread; r = abxyR; hitR = abxyHitR } // B
+
+                // Stacked circular START / SELECT neatly centered between D-Pad & ABXY
+                val ssR = (shellW * 0.024f).coerceIn(10f, 18f)
+                val ssHitR = ssR * 2.15f
+                val ssX = centerX - ssR * 1.6f
+                startBtn.apply { cx = ssX; cy = deckCy - ssR * 2.1f; r = ssR; hitR = ssHitR }
+                selectBtn.apply { cx = ssX; cy = deckCy + ssR * 2.1f; r = ssR; hitR = ssHitR }
+
+                labelPaint.textSize = (abxyR * 0.88f).coerceIn(14f, 26f)
+                smallLabelPaint.textSize = (shellW * 0.025f).coerceIn(11f, 18f)
+            } else {
+                // Classic flanking DS Lite controls for landscape orientation
+                dpadCx = shellLeft + wingW * 0.5f
+                dpadCy = botBezel.centerY() - botBezel.height() * 0.04f
+                val dpadOuter = (wingW * 0.78f).coerceAtLeast(60f)
+                dpadArmLen = dpadOuter * 0.5f
+                dpadArmThick = dpadOuter * 0.32f
+                dpadHitR = dpadArmLen * 1.4f
+
+                val rightCx = shellRight - wingW * 0.5f
+                val abxyCy = botBezel.centerY() - botBezel.height() * 0.08f
+                val abxySpread = (wingW * 0.27f).coerceAtLeast(20f)
+                val abxyR = (wingW * 0.132f).coerceIn(11f, 26f)
+                val abxyHitR = abxySpread * 0.76f
+                abxyBtns[0].apply { cx = rightCx; cy = abxyCy - abxySpread; r = abxyR; hitR = abxyHitR } // X
+                abxyBtns[1].apply { cx = rightCx - abxySpread; cy = abxyCy; r = abxyR; hitR = abxyHitR } // Y
+                abxyBtns[2].apply { cx = rightCx + abxySpread; cy = abxyCy; r = abxyR; hitR = abxyHitR } // A
+                abxyBtns[3].apply { cx = rightCx; cy = abxyCy + abxySpread; r = abxyR; hitR = abxyHitR } // B
+
+                val ssR = (wingW * 0.072f).coerceIn(6f, 15f)
+                val ssHitR = ssR * 2.15f
+                val ssX = rightCx - wingW * 0.24f
+                val startY = abxyCy + abxySpread + abxyR + (lowerShell.bottom - (abxyCy + abxySpread + abxyR)) * 0.34f
+                val selectY = startY + (ssR * 3.1f).coerceAtLeast(24f)
+                startBtn.apply { cx = ssX; cy = startY; r = ssR; hitR = ssHitR }
+                selectBtn.apply { cx = ssX; cy = selectY.coerceAtMost(lowerShell.bottom - ssR - 8f); r = ssR; hitR = ssHitR }
+
+                labelPaint.textSize = (abxyR * 0.92f).coerceIn(10f, 22f)
+                smallLabelPaint.textSize = (wingW * 0.095f).coerceIn(8f, 16f)
+            }
+
             val cr = dpadArmThick * 0.16f
             dpadPath.reset()
             dpadPath.addRoundRect(
@@ -641,26 +770,6 @@ class EmulatorActivity : Activity() {
                 dpadCx + dpadArmLen, dpadCy + dpadArmThick * 0.5f,
                 cr, cr, Path.Direction.CW
             )
-
-            // Diamond ABXY buttons centered in right lower wing
-            val rightCx = shellRight - wingW * 0.5f
-            val abxyCy = botBezel.centerY() - botBezel.height() * 0.08f
-            val abxySpread = (wingW * 0.27f).coerceAtLeast(20f)
-            val abxyR = (wingW * 0.132f).coerceIn(11f, 26f)
-            val abxyHitR = abxySpread * 0.76f
-            abxyBtns[0].apply { cx = rightCx; cy = abxyCy - abxySpread; r = abxyR; hitR = abxyHitR } // X
-            abxyBtns[1].apply { cx = rightCx - abxySpread; cy = abxyCy; r = abxyR; hitR = abxyHitR } // Y
-            abxyBtns[2].apply { cx = rightCx + abxySpread; cy = abxyCy; r = abxyR; hitR = abxyHitR } // A
-            abxyBtns[3].apply { cx = rightCx; cy = abxyCy + abxySpread; r = abxyR; hitR = abxyHitR } // B
-
-            // Stacked circular START / SELECT buttons below ABXY
-            val ssR = (wingW * 0.072f).coerceIn(6f, 15f)
-            val ssHitR = ssR * 2.15f
-            val ssX = rightCx - wingW * 0.24f
-            val startY = abxyCy + abxySpread + abxyR + (lowerShell.bottom - (abxyCy + abxySpread + abxyR)) * 0.34f
-            val selectY = startY + (ssR * 3.1f).coerceAtLeast(24f)
-            startBtn.apply { cx = ssX; cy = startY; r = ssR; hitR = ssHitR }
-            selectBtn.apply { cx = ssX; cy = selectY.coerceAtMost(lowerShell.bottom - ssR - 8f); r = ssR; hitR = ssHitR }
 
             // Shaders tuned to photo's charcoal DS Lite tones
             shellPaint.shader = LinearGradient(
@@ -675,9 +784,6 @@ class EmulatorActivity : Activity() {
                 floatArrayOf(0f, 0.45f, 1f),
                 Shader.TileMode.CLAMP
             )
-
-            labelPaint.textSize = (abxyR * 0.92f).coerceIn(10f, 22f)
-            smallLabelPaint.textSize = (wingW * 0.095f).coerceIn(8f, 16f)
 
             // Build cached Scanlines / LCD Grid overlay for both screens
             overlayBitmap?.recycle()
@@ -770,15 +876,16 @@ class EmulatorActivity : Activity() {
             drawCircleButton(canvas, startBtn, showCenterLabel = false)
             drawCircleButton(canvas, selectBtn, showCenterLabel = false)
             val labelOffsetY = (smallLabelPaint.descent() + smallLabelPaint.ascent()) * 0.5f
+            val labelGap = (startBtn.r * 0.55f).coerceIn(6f, 14f)
             canvas.drawText(
                 "START",
-                startBtn.cx + startBtn.r + wingW * 0.055f,
+                startBtn.cx + startBtn.r + labelGap,
                 startBtn.cy - labelOffsetY,
                 smallLabelPaint
             )
             canvas.drawText(
                 "SELECT",
-                selectBtn.cx + selectBtn.r + wingW * 0.055f,
+                selectBtn.cx + selectBtn.r + labelGap,
                 selectBtn.cy - labelOffsetY,
                 smallLabelPaint
             )
@@ -973,8 +1080,13 @@ class EmulatorActivity : Activity() {
         gbaBiosPath: String,
         utcOffsetSecs: Int
     ): Long
+    private external fun nativeCreateDsi(
+        dsiDirPath: String,
+        utcOffsetSecs: Int
+    ): Long
     private external fun nativeInsertGbaCart(handle: Long, romPath: String): String
     private external fun nativeIsGbaMode(handle: Long): Boolean
+    private external fun nativeIsDsiMode(handle: Long): Boolean
     private external fun nativeLastError(): String
     private external fun nativeDestroy(handle: Long)
     private external fun nativeStepFrame(handle: Long, pixels: IntArray)
@@ -984,6 +1096,7 @@ class EmulatorActivity : Activity() {
 
     companion object {
         const val EXTRA_DS_ZIP_PATH = "ds_zip_path"
+        const val EXTRA_IS_DSI = "is_dsi"
         const val EXTRA_GBA_BIOS_PATH = "gba_bios_path"
         const val EXTRA_GBA_CART_PATH = "gba_cart_path"
         const val EXTRA_UTC_OFFSET_SECS = "utc_offset_secs"

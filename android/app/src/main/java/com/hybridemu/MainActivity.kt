@@ -31,12 +31,17 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var cartStatus: TextView
     private lateinit var bootBiosButton: Button
+    private lateinit var bootDsiButton: Button
     private lateinit var insertCartButton: Button
     private lateinit var ejectCartButton: Button
     private lateinit var importRomButton: Button
+    private lateinit var importDsButton: Button
+    private lateinit var importDsiButton: Button
     private lateinit var skin: Spinner
     private lateinit var filter: Spinner
     private val biosDirectory by lazy { File(filesDir, "HybridEmu") }
+    private val dsDir by lazy { File(biosDirectory, "DS") }
+    private val dsiDir by lazy { File(biosDirectory, "DSi") }
     private val slot2File by lazy { File(biosDirectory, "slot2.gba") }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,11 +93,13 @@ class MainActivity : Activity() {
         setContentView(scrollView)
 
         content.addView(text("HybridEmu", 30f, Color.WHITE))
-        content.addView(text("Nintendo DS / Game Boy Advance", 15f, 0xFFB7C2D0.toInt()))
+        content.addView(text("Nintendo DS Emulator with GBA support", 15f, 0xFFB7C2D0.toInt()))
 
         content.addView(section("Launch"))
         bootBiosButton = button("Boot into BIOS") { bootIntoBios() }
         content.addView(bootBiosButton)
+        bootDsiButton = button("Boot into DSi BIOS (Experimental)") { bootIntoDsiBios() }
+        content.addView(bootDsiButton)
         insertCartButton = button("Insert Cartridge (GBA)") { openFilePicker(REQUEST_GBA_CART) }
         content.addView(insertCartButton)
         ejectCartButton = button("Eject Cartridge") { ejectCartridge() }
@@ -117,13 +124,25 @@ class MainActivity : Activity() {
         content.addView(section("BIOS files"))
         content.addView(text("Import DS BIOS files (Required)", 18f, Color.WHITE))
         content.addView(text(
-            "Choose your own DS.zip. It must contain bios7.bin, bios9.bin, and firmware.bin. " +
-                "Choose the phone's HybridEmu folder below; the validated archive is also kept in app storage.",
+            "Choose your own DS.zip (bios7.bin, bios9.bin, firmware.bin). " +
+                "Contents are extracted directly into HybridEmu/DS/ in both the selected phone folder and app storage.",
             14f,
             0xFFB7C2D0.toInt()
         ))
         content.addView(button("Choose phone storage /HybridEmu folder") { openFolderPicker() })
-        content.addView(button("Import DS.zip") { openFilePicker(REQUEST_DS_ZIP) })
+        importDsButton = button("Import DS.zip") { openFilePicker(REQUEST_DS_ZIP) }
+        content.addView(importDsButton)
+
+        content.addView(text("Import DSi BIOS files (Experimental)", 18f, Color.WHITE))
+        content.addView(text(
+            "Choose your own DSi.zip (64 KiB bios7.bin, 64 KiB bios9.bin, 128 KiB firmware.bin, optional nand.bin). " +
+                "Contents are extracted directly into HybridEmu/DSi/.",
+            14f,
+            0xFFB7C2D0.toInt()
+        ))
+        importDsiButton = button("Import DSi.zip") { openFilePicker(REQUEST_DSI_ZIP) }
+        content.addView(importDsiButton)
+
         content.addView(text("Import GBA BIOS (optional)", 18f, Color.WHITE))
         content.addView(text("Select your own 16 KiB gba_bios.bin to play the GBA boot animation.", 14f, 0xFFB7C2D0.toInt()))
         content.addView(button("Import GBA BIOS") { openFilePicker(REQUEST_GBA_BIOS) })
@@ -140,17 +159,35 @@ class MainActivity : Activity() {
         content.addView(button("Save settings") { saveSettings() })
     }
 
+    private fun isDsReady(): Boolean {
+        val extracted = File(dsDir, "bios7.bin").isFile &&
+            File(dsDir, "bios9.bin").isFile &&
+            File(dsDir, "firmware.bin").isFile
+        return extracted || File(biosDirectory, "DS.zip").isFile
+    }
+
+    private fun isDsiReady(): Boolean =
+        File(dsiDir, "bios7.bin").isFile &&
+            File(dsiDir, "bios9.bin").isFile &&
+            File(dsiDir, "firmware.bin").isFile
+
     private fun bootIntoBios() {
-        val dsZip = File(biosDirectory, "DS.zip")
-        if (!dsZip.isFile) {
-            message("Import a valid DS.zip first.")
-            return
+        val dsPath = when {
+            File(dsDir, "bios7.bin").isFile &&
+                File(dsDir, "bios9.bin").isFile &&
+                File(dsDir, "firmware.bin").isFile -> dsDir.absolutePath
+            File(biosDirectory, "DS.zip").isFile -> File(biosDirectory, "DS.zip").absolutePath
+            else -> {
+                message("Import a valid DS.zip first.")
+                return
+            }
         }
         saveSettings(silent = true)
         val gbaBios = File(biosDirectory, "gba_bios.bin")
         val utcOffsetSecs = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
         val intent = Intent(this, EmulatorActivity::class.java).apply {
-            putExtra(EmulatorActivity.EXTRA_DS_ZIP_PATH, dsZip.absolutePath)
+            putExtra(EmulatorActivity.EXTRA_DS_ZIP_PATH, dsPath)
+            putExtra(EmulatorActivity.EXTRA_IS_DSI, false)
             putExtra(
                 EmulatorActivity.EXTRA_GBA_BIOS_PATH,
                 if (gbaBios.isFile) gbaBios.absolutePath else ""
@@ -159,6 +196,23 @@ class MainActivity : Activity() {
                 EmulatorActivity.EXTRA_GBA_CART_PATH,
                 if (slot2File.isFile) slot2File.absolutePath else ""
             )
+            putExtra(EmulatorActivity.EXTRA_UTC_OFFSET_SECS, utcOffsetSecs)
+            putExtra(EmulatorActivity.EXTRA_DISPLAY_FILTER, filter.selectedItemPosition)
+            putExtra(EmulatorActivity.EXTRA_BUTTON_SKIN, skin.selectedItemPosition)
+        }
+        startActivity(intent)
+    }
+
+    private fun bootIntoDsiBios() {
+        if (!isDsiReady()) {
+            message("Import a valid DSi.zip first.")
+            return
+        }
+        saveSettings(silent = true)
+        val utcOffsetSecs = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+        val intent = Intent(this, EmulatorActivity::class.java).apply {
+            putExtra(EmulatorActivity.EXTRA_DS_ZIP_PATH, dsiDir.absolutePath)
+            putExtra(EmulatorActivity.EXTRA_IS_DSI, true)
             putExtra(EmulatorActivity.EXTRA_UTC_OFFSET_SECS, utcOffsetSecs)
             putExtra(EmulatorActivity.EXTRA_DISPLAY_FILTER, filter.selectedItemPosition)
             putExtra(EmulatorActivity.EXTRA_BUTTON_SKIN, skin.selectedItemPosition)
@@ -192,7 +246,7 @@ class MainActivity : Activity() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = when (requestCode) {
-                REQUEST_DS_ZIP -> "application/zip"
+                REQUEST_DS_ZIP, REQUEST_DSI_ZIP -> "application/zip"
                 REQUEST_GBA_CART -> "*/*"
                 else -> "application/octet-stream"
             }
@@ -207,7 +261,8 @@ class MainActivity : Activity() {
         val uri = data.data ?: return
         try {
             when (requestCode) {
-                REQUEST_DS_ZIP -> importFile(uri, "DS.zip", ::validateDsZip)
+                REQUEST_DS_ZIP -> importSystemArchiveAsync(uri, "DS", dsDir, MAX_DS_ARCHIVE_BYTES, ::extractDsZip, importDsButton)
+                REQUEST_DSI_ZIP -> importSystemArchiveAsync(uri, "DSi", dsiDir, MAX_DSI_ARCHIVE_BYTES, ::extractDsiZip, importDsiButton)
                 REQUEST_GBA_BIOS -> importFile(uri, "gba_bios.bin", ::validateGbaBios)
                 REQUEST_GBA_CART -> insertCartridgeAsync(uri)
                 REQUEST_STORAGE_FOLDER -> selectStorageFolder(uri, data.flags)
@@ -311,6 +366,91 @@ class MainActivity : Activity() {
         message("Phone storage folder selected.")
     }
 
+    private fun importSystemArchiveAsync(
+        uri: Uri,
+        systemFolder: String,
+        targetDir: File,
+        maxArchiveBytes: Long,
+        extract: (String, String) -> String,
+        triggerBtn: Button
+    ) {
+        if (!biosDirectory.exists() && !biosDirectory.mkdirs()) {
+            throw IOException("Could not create the HybridEmu storage folder.")
+        }
+        if (storageFolderUri() == null) {
+            throw IOException("Choose the phone's HybridEmu folder before importing $systemFolder.zip.")
+        }
+        triggerBtn.isEnabled = false
+        status.text = "Extracting $systemFolder.zip into HybridEmu/$systemFolder/…"
+
+        Thread({
+            val tempZip = File(biosDirectory, ".$systemFolder.zip.importing")
+            try {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    tempZip.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (total > maxArchiveBytes) {
+                                throw IOException("$systemFolder.zip exceeds allowed size.")
+                            }
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                } ?: throw IOException("The selected file could not be opened.")
+
+                val err = extract(tempZip.absolutePath, targetDir.absolutePath)
+                if (err.isNotEmpty()) throw IOException(err)
+
+                // Mirror every extracted file into phone storage /HybridEmu/<system>/
+                mirrorDirToPhoneFolder(targetDir, systemFolder)
+
+                runOnUiThread {
+                    triggerBtn.isEnabled = true
+                    refreshBiosStatus()
+                    message("Extracted $systemFolder.zip into HybridEmu/$systemFolder/.")
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    triggerBtn.isEnabled = true
+                    refreshBiosStatus()
+                    message("Import failed: ${error.message ?: "unknown error"}")
+                }
+            } finally {
+                if (tempZip.exists()) tempZip.delete()
+            }
+        }, "HybridEmu-Extract-$systemFolder").start()
+    }
+
+    private fun mirrorDirToPhoneFolder(localDir: File, subFolderName: String) {
+        val treeUri = storageFolderUri() ?: return
+        val root = DocumentFile.fromTreeUri(this, treeUri)
+            ?: throw IOException("The selected HybridEmu folder is no longer available.")
+        val sub = root.findFile(subFolderName)?.takeIf { it.isDirectory }
+            ?: root.createDirectory(subFolderName)
+            ?: throw IOException("Could not create HybridEmu/$subFolderName/ in phone storage.")
+        val files = localDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".importing") }.orEmpty()
+        for (src in files) {
+            val existing = sub.findFile(src.name)
+            val target = sub.createFile("application/octet-stream", src.name)
+                ?: throw IOException("Could not create ${src.name} in HybridEmu/$subFolderName/.")
+            try {
+                contentResolver.openOutputStream(target.uri, "w")?.use { out ->
+                    src.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                } ?: throw IOException("Could not write ${src.name} to HybridEmu/$subFolderName/.")
+                if (existing != null && existing.uri != target.uri) {
+                    existing.delete()
+                }
+            } catch (e: Exception) {
+                target.delete()
+                throw e
+            }
+        }
+    }
+
     private fun importFile(uri: Uri, destinationName: String, validate: (String) -> String) {
         if (!biosDirectory.exists() && !biosDirectory.mkdirs()) {
             throw IOException("Could not create the HybridEmu storage folder.")
@@ -387,14 +527,18 @@ class MainActivity : Activity() {
         preferences.getString(KEY_STORAGE_FOLDER, null)?.let(Uri::parse)
 
     private fun refreshBiosStatus() {
-        val dsReady = File(biosDirectory, "DS.zip").isFile
+        val dsReady = isDsReady()
+        val dsiReady = isDsiReady()
         val gbaReady = File(biosDirectory, "gba_bios.bin").isFile
         val folderReady = storageFolderUri() != null
-        status.text = "DS BIOS: ${if (dsReady) "ready" else "required"}  •  " +
+        status.text = "DS: ${if (dsReady) "ready" else "required"}  •  " +
+            "DSi: ${if (dsiReady) "ready" else "optional"}  •  " +
             "GBA BIOS: ${if (gbaReady) "ready" else "optional"}  •  " +
-            "Phone folder: ${if (folderReady) "selected" else "choose HybridEmu"}"
+            "Folder: ${if (folderReady) "selected" else "choose HybridEmu"}"
         bootBiosButton.isEnabled = dsReady
         bootBiosButton.alpha = if (dsReady) 1.0f else 0.45f
+        bootDsiButton.isEnabled = dsiReady
+        bootDsiButton.alpha = if (dsiReady) 1.0f else 0.45f
 
         val hasCart = slot2File.isFile
         val cartName = preferences.getString(KEY_CART_NAME, "slot2.gba").orEmpty()
@@ -438,6 +582,9 @@ class MainActivity : Activity() {
     }
 
     private external fun validateDsZip(path: String): String
+    private external fun validateDsiZip(path: String): String
+    private external fun extractDsZip(zipPath: String, outDir: String): String
+    private external fun extractDsiZip(zipPath: String, outDir: String): String
     private external fun validateGbaBios(path: String): String
 
     companion object {
@@ -445,7 +592,9 @@ class MainActivity : Activity() {
         private const val REQUEST_GBA_BIOS = 11
         private const val REQUEST_STORAGE_FOLDER = 12
         private const val REQUEST_GBA_CART = 13
+        private const val REQUEST_DSI_ZIP = 14
         private const val MAX_DS_ARCHIVE_BYTES = 2L * 1024 * 1024
+        private const val MAX_DSI_ARCHIVE_BYTES = 350L * 1024 * 1024
         private const val MAX_GBA_BIOS_BYTES = 16L * 1024
         private const val MAX_GBA_CART_BYTES = 64L * 1024 * 1024
         private const val KEY_SKIN = "button_skin"

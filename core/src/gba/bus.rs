@@ -159,10 +159,8 @@ impl GbaBus {
         match off {
             0x000..=0x055 => self.ppu.write16(off, val),
             0x060..=0x09E => self.apu.write16(off, val),
-            0x0A0 => self.apu.write_fifo_a(val as u32),
-            0x0A2 => self.apu.write_fifo_a((val as u32) << 16),
-            0x0A4 => self.apu.write_fifo_b(val as u32),
-            0x0A6 => self.apu.write_fifo_b((val as u32) << 16),
+            0x0A0 | 0x0A2 => self.apu.write_fifo_a16(val),
+            0x0A4 | 0x0A6 => self.apu.write_fifo_b16(val),
             0x0B0..=0x0DE => {
                 let base = off & !3;
                 let cur = self.dma.read32(base);
@@ -278,18 +276,16 @@ impl GbaBus {
         if (overflow_mask & 0x03) != 0 {
             for t in 0..2 {
                 if (overflow_mask & (1 << t)) != 0 {
-                    let (r1, r2) = self.apu.on_timer_overflow(t);
-                    if r1
-                        && (self.dma.ch[1].cnt & (1 << 31)) != 0
-                        && ((self.dma.ch[1].cnt >> 28) & 3) == 3
-                    {
-                        self.run_dma(1);
-                    }
-                    if r2
-                        && (self.dma.ch[2].cnt & (1 << 31)) != 0
-                        && ((self.dma.ch[2].cnt >> 28) & 3) == 3
-                    {
-                        self.run_dma(2);
+                    let (req_a, req_b) = self.apu.on_timer_overflow(t);
+                    for ch in 1..=2 {
+                        let cnt = self.dma.ch[ch].cnt;
+                        if (cnt & (1 << 31)) == 0 || ((cnt >> 28) & 3) != 3 {
+                            continue;
+                        }
+                        let dad = self.dma.ch[ch].cur_dad & !3;
+                        if (dad == 0x0400_00A0 && req_a) || (dad == 0x0400_00A4 && req_b) {
+                            self.run_dma(ch);
+                        }
                     }
                 }
             }

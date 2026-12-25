@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Upper DS Lite clamshell body -->
+    <path
+        android:fillColor="#3E4348"
+        android:strokeColor="#22262B"
+        android:strokeWidth="1.2"
+        android:pathData="M30,22 h48 a6,6 0 0 1 6,6 v22 h-60 v-22 a6,6 0 0 1 6,-6 z" />
+    <!-- Upper LCD bezel + mint-teal glow screen -->
+    <path
+        android:fillColor="#50565D"
+        android:pathData="M37,26 h34 a2,2 0 0 1 2,2 v17 a2,2 0 0 1 -2,2 h-34 a2,2 0 0 1 -2,-2 v-17 a2,2 0 0 1 2,-2 z" />
+    <path
+        android:fillColor="#6FE7C8"
+        android:pathData="M39,28 h30 v17 h-30 z" />
+    <!-- Upper screen inner highlight -->
+    <path
+        android:fillColor="#55FFFFFF"
+        android:pathData="M39,28 h30 l-18,17 h-12 z" />
+    <!-- Flanking speaker dots -->
+    <path android:fillColor="#101215" android:pathData="M29,34 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+    <path android:fillColor="#101215" android:pathData="M32.2,34 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+    <path android:fillColor="#101215" android:pathData="M29,38 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+    <path android:fillColor="#101215" android:pathData="M32.2,38 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+    <path android:fillColor="#101215" android:pathData="M75.8,34 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+    <path android:fillColor="#101215" android:pathData="M79,34 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+    <path android:fillColor="#101215" android:pathData="M75.8,38 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+    <path android:fillColor="#101215" android:pathData="M79,38 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+
+    <!-- Hinge bar with power LED -->
+    <path
+        android:fillColor="#2D3136"
+        android:pathData="M24,51.5 h60 v4.5 h-60 z" />
+    <path
+        android:fillColor="#484D54"
+        android:pathData="M34,51.5 h40 v4.5 h-40 z" />
+    <path
+        android:fillColor="#95D86E"
+        android:pathData="M77.5,52.2 h2.4 v3.1 h-2.4 z" />
+
+    <!-- Lower clamshell body -->
+    <path
+        android:fillColor="#3A3F44"
+        android:strokeColor="#22262B"
+        android:strokeWidth="1.2"
+        android:pathData="M24,56 h60 v22 a6,6 0 0 1 -6,6 h-48 a6,6 0 0 1 -6,-6 z" />
+    <!-- Lower LCD bezel + magenta-pink GBA/touch glow screen -->
+    <path
+        android:fillColor="#50565D"
+        android:pathData="M37,60 h34 a2,2 0 0 1 2,2 v17 a2,2 0 0 1 -2,2 h-34 a2,2 0 0 1 -2,-2 v-17 a2,2 0 0 1 2,-2 z" />
+    <path
+        android:fillColor="#FF5FD2"
+        android:pathData="M39,62 h30 v17 h-30 z" />
+    <path
+        android:fillColor="#45FFFFFF"
+        android:pathData="M39,62 h30 l-18,17 h-12 z" />
+
+    <!-- Compact D-Pad on left -->
+    <path
+        android:fillColor="#111316"
+        android:pathData="M29.2,65.2 h2.8 v9.6 h-2.8 z M25.8,68.6 h9.6 v2.8 h-9.6 z" />
+    <!-- Compact ABXY diamond on right -->
+    <path android:fillColor="#111316" android:pathData="M77.5,66.2 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0" />
+    <path android:fillColor="#111316" android:pathData="M77.5,73.8 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0" />
+    <path android:fillColor="#111316" android:pathData="M73.7,70 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0" />
+    <path android:fillColor="#111316" android:pathData="M81.3,70 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0" />
+</vector>

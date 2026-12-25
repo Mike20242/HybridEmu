@@ -23,7 +23,7 @@ pub const VISIBLE_SCANLINES: u16 = 192;
 // HDraw ≈ 1606 ARM7 cycles, HBlank ≈ 524 ARM7 cycles
 const HDRAW_ARM7_CYCLES: u32 = 1606;
 const HBLANK_ARM7_CYCLES: u32 = 524;
-const SLICE_ARM7_CYCLES: u32 = 16;
+const SLICE_ARM7_CYCLES: u32 = 64;
 
 pub struct Nds {
     pub arm9: Cpu,

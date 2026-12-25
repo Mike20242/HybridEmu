@@ -68,10 +68,10 @@ fn sign_ext_28(v: u32) -> i32 {
 
 #[inline(always)]
 fn rgb5_to_argb(c: u16) -> u32 {
-    let r = ((c & 0x1F) as u32) * 255 / 31;
-    let g = (((c >> 5) & 0x1F) as u32) * 255 / 31;
-    let b = (((c >> 10) & 0x1F) as u32) * 255 / 31;
-    0xFF00_0000 | (r << 16) | (g << 8) | b
+    let r = (c & 0x1F) as u32;
+    let g = ((c >> 5) & 0x1F) as u32;
+    let b = ((c >> 10) & 0x1F) as u32;
+    0xFF00_0000 | (((r << 3) | (r >> 2)) << 16) | (((g << 3) | (g >> 2)) << 8) | ((b << 3) | (b >> 2))
 }
 
 #[inline(always)]

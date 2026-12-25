@@ -1,6 +1,36 @@
+# Build artifacts
 /core/target/
 /android/.gradle/
 /android/build/
 /android/app/build/
 /android/local.properties
 /android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.so
+
+# Test files & temporary outputs
+/core/tests/
+scratch/
+*.ppm
+*.wav
+*.log
+*.tmp
+*.importing
+
+# IDE & OS files
+.idea/
+*.iml
+captures/
+.DS_Store
+Thumbs.db
+*.jks
+*.keystore
+
+# User BIOS / firmware / ROM files
+BIOS-example/
+*.bin
+*.zip
+*.nds
+*.gba
+*.sav

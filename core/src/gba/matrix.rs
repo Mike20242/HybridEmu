@@ -50,14 +50,17 @@ impl MatrixMapper {
     }
 
     fn remap(&mut self) {
-        if (self.vaddr & 0xFFFF_E1FF) != 0 || (self.size & 0xFFFF_E1FF) != 0 {
+        if (self.vaddr & 0xFFFF_E1FF) != 0 || (self.size & 0xFFFF_C1FF) != 0 {
             return;
         }
-        if self.size == 0 || ((self.vaddr.wrapping_add(self.size).wrapping_sub(1)) & 0xFFFF_E000) != 0 {
+        if self.size == 0
+            || self.size > 0x2000
+            || ((self.vaddr.wrapping_add(self.size).wrapping_sub(1)) & 0xFFFF_E000) != 0
+        {
             return;
         }
         let start = (self.vaddr >> 9) as usize;
-        let count = ((self.size >> 9) as usize) & 15;
+        let count = (self.size >> 9) as usize;
         for i in 0..count {
             self.mappings[(start + i) & 15] = self.paddr.wrapping_add((i as u32) << 9);
         }

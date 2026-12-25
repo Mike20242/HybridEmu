@@ -248,7 +248,7 @@ impl Cpu {
             if !branched {
                 self.regs.r[15] = pc.wrapping_add(2);
             }
-            1
+            if branched { 3 } else { 2 }
         } else {
             let pc = self.regs.r[15] & !3;
             let op = self.fetch32(bus, pc);
@@ -257,7 +257,7 @@ impl Cpu {
             if !branched {
                 self.regs.r[15] = pc.wrapping_add(4);
             }
-            1
+            if branched { 3 } else { 2 }
         }
     }
 }

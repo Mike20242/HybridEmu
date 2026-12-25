@@ -1,8 +1,0 @@
-Now do me a few more additions:
-- Rework on import BIOS thing: when I first import the .zip file, the contents inside that zip should be exported to "HybridEmu/{system}" folder thing (for example: importing DS.zip file exports the content of that zip to DS folder inside HybridEmu folder.
-- Add the ability to import the DSi.zip as well as implementing the experimental DSi support (entering the BIOS for now).
-- Make it so that the DS BIOS can be used at 60 FPS.
-- Add proper Android icon, as well as Rust-written startup animation (with sound).
-- Redesign the DS Lite-like design to match with current phone resolution.
-- Rename the in-app description as Nintendo DS Emulator with GBA support.
-- GBA Mode: The BIOS sounded just fine, but I don't hear any audio from the ROM; it should display on top screen or bottom screen depends on DS settings (if set to top screen, the GBA shows on top screen; if touch screen then GBA display on bottom screen)
