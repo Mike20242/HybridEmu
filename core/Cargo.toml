@@ -1,0 +1,12 @@
+[package]
+name = "hybridemu-core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "hybridemu_core"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+zip = { version = "2", default-features = false, features = ["deflate"] }
