@@ -1,11 +1,6 @@
-use std::path::Path;
-
-pub const CARD_CHIP_ID: u32 = 0x0000_0FC2;
-const BANNER_OFFSET: usize = 0x8000;
-const BANNER_LEN: usize = 0x840;
-const ROM_MIN_LEN: usize = BANNER_OFFSET + BANNER_LEN;
-const LOGO_LEN: usize = 0x9C; // 156 bytes
-const LOGO_CRC16: u16 = 0xCF56;
+pub const CARD_CHIP_ID_BASE: u32 = 0x0000_00C2;
+const KEYBUF_BYTES: usize = 0x1048; // 18 P-entries + 4*256 S-entries (4168 bytes)
+const KEYBUF_WORDS: usize = KEYBUF_BYTES / 4;
 
 /// Standard Nintendo DS Modbus CRC-16 (poly 0xA001, init 0xFFFF).
 pub fn nds_crc16(data: &[u8]) -> u16 {
@@ -23,180 +18,125 @@ pub fn nds_crc16(data: &[u8]) -> u16 {
     crc
 }
 
-/// Searches user-supplied files on-device (never bundled in repo) for a valid
-/// 156-byte boot logo matching CRC16 `0xCF56`.
-pub fn find_boot_logo_in_dir(hybrid_emu_dir: &Path) -> Option<[u8; LOGO_LEN]> {
-    // 1. User's gba_bios.bin (offset 0xA8..0x144)
-    if let Ok(bytes) = std::fs::read(hybrid_emu_dir.join("gba_bios.bin")) {
-        if bytes.len() >= 0xA8 + LOGO_LEN {
-            let slice = &bytes[0xA8..0xA8 + LOGO_LEN];
-            if nds_crc16(slice) == LOGO_CRC16 {
-                let mut out = [0u8; LOGO_LEN];
-                out.copy_from_slice(slice);
-                return Some(out);
-            }
-        }
-    }
-    // 2. Any user-imported .nds ROM in HybridEmu/roms/ (offset 0xC0..0x15C)
-    if let Ok(entries) = std::fs::read_dir(hybrid_emu_dir.join("roms")) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("nds")) {
-                if let Ok(mut f) = std::fs::File::open(&p) {
-                    use std::io::{Read, Seek, SeekFrom};
-                    let mut buf = [0u8; LOGO_LEN];
-                    if f.seek(SeekFrom::Start(0xC0)).is_ok() && f.read_exact(&mut buf).is_ok() {
-                        if nds_crc16(&buf) == LOGO_CRC16 {
-                            return Some(buf);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // 3. User's inserted slot2.gba (offset 0x04..0xA0)
-    if let Ok(mut f) = std::fs::File::open(hybrid_emu_dir.join("slot2.gba")) {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut buf = [0u8; LOGO_LEN];
-        if f.seek(SeekFrom::Start(0x04)).is_ok() && f.read_exact(&mut buf).is_ok() {
-            if nds_crc16(&buf) == LOGO_CRC16 {
-                return Some(buf);
-            }
-        }
-    }
-    None
+/// Computes a realistic NTR Slot-1 chip ID from the ROM size.
+pub fn chip_id_for_rom_len(len: usize) -> u32 {
+    let size_byte: u32 = match len {
+        0..=0x000F_FFFF => 0x00,
+        0x0010_0000..=0x00FF_FFFF => 0x0F,
+        0x0100_0000..=0x01FF_FFFF => 0x1F,
+        0x0200_0000..=0x03FF_FFFF => 0x3F,
+        0x0400_0000..=0x07FF_FFFF => 0x7F,
+        _ => 0xFF,
+    };
+    CARD_CHIP_ID_BASE | (size_byte << 8)
 }
 
-fn rgb_to_bgr555(r: u8, g: u8, b: u8) -> u16 {
-    ((r as u16 >> 3) & 0x1F) | (((g as u16 >> 3) & 0x1F) << 5) | (((b as u16 >> 3) & 0x1F) << 10)
+#[derive(Clone)]
+struct Key1Cipher {
+    keybuf: [u32; KEYBUF_WORDS],
 }
 
-/// Builds a crisp 32x32 4bpp tiled NDS banner icon for the virtual R4 card.
-fn build_r4_banner() -> [u8; BANNER_LEN] {
-    let mut banner = [0u8; BANNER_LEN];
-    // Banner version 0x0001
-    banner[0x000..0x002].copy_from_slice(&0x0001u16.to_le_bytes());
-
-    // 16-color BGR555 palette (index 0 = transparent)
-    let pal: [u16; 16] = [
-        0x0000,                        // 0: transparent
-        rgb_to_bgr555(28, 34, 44),     // 1: dark charcoal body
-        rgb_to_bgr555(54, 64, 80),     // 2: border highlight
-        rgb_to_bgr555(245, 196, 105),  // 3: gold accent bar
-        rgb_to_bgr555(241, 245, 249),  // 4: crisp white "R4"
-        rgb_to_bgr555(111, 231, 200),  // 5: mint accent dot
-        rgb_to_bgr555(16, 20, 28),     // 6: deep shadow
-        rgb_to_bgr555(200, 152, 68),   // 7: gold shadow
-        0, 0, 0, 0, 0, 0, 0, 0,
-    ];
-    for (i, &c) in pal.iter().enumerate() {
-        banner[0x220 + i * 2..0x220 + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+impl Key1Cipher {
+    /// Initializes the NDS Blowfish KEY1 cipher from the ROM game code and the
+    /// user's `bios7.bin` key table at offset `0x30..0x1078` (never bundled in repo).
+    fn from_bios7(gamecode: u32, bios7: &[u8]) -> Option<Self> {
+        Self::from_bios7_level(gamecode, bios7, 2)
     }
 
-    // 32x32 indexed canvas
-    let mut img = [[0u8; 32]; 32];
-    for y in 2..30 {
-        for x in 3..29 {
-            // Rounded cartridge corners + top notch
-            let corner = (x < 5 && y < 4) || (x > 26 && y < 4) || (x < 5 && y > 27) || (x > 26 && y > 27);
-            if corner {
-                continue;
-            }
-            if y == 2 || y == 29 || x == 3 || x == 28 {
-                img[y][x] = 2;
-            } else {
-                img[y][x] = 1;
-            }
+    fn from_bios7_level(gamecode: u32, bios7: &[u8], level: u32) -> Option<Self> {
+        if bios7.len() < 0x30 + KEYBUF_BYTES {
+            return None;
         }
-    }
-    // Gold stripe across lower label
-    for x in 4..28 {
-        img[23][x] = 3;
-        img[24][x] = 3;
-        img[25][x] = 7;
-    }
-    // Small mint LED dot top-right
-    img[5][24] = 5;
-    img[5][25] = 5;
-    img[6][24] = 5;
-    img[6][25] = 5;
-
-    // Draw bold "R" (x: 7..14, y: 8..20)
-    const R_GLYPH: [&str; 11] = [
-        "XXXXXX.",
-        "XX...XX",
-        "XX...XX",
-        "XX...XX",
-        "XXXXXX.",
-        "XXXXX..",
-        "XX..XX.",
-        "XX...XX",
-        "XX...XX",
-        "XX...XX",
-        "XX...XX",
-    ];
-    for (dy, row) in R_GLYPH.iter().enumerate() {
-        for (dx, ch) in row.bytes().enumerate() {
-            if ch == b'X' {
-                img[9 + dy][7 + dx] = 4;
-            }
+        let mut keybuf = [0u32; KEYBUF_WORDS];
+        for i in 0..KEYBUF_WORDS {
+            let o = 0x30 + i * 4;
+            keybuf[i] = u32::from_le_bytes([bios7[o], bios7[o + 1], bios7[o + 2], bios7[o + 3]]);
         }
+        let mut cipher = Self { keybuf };
+        cipher.init_keycode(gamecode, level, 2);
+        Some(cipher)
     }
-    // Draw bold "4" (x: 16..24, y: 9..20)
-    const FOUR_GLYPH: [&str; 11] = [
-        "....XX.",
-        "...XXX.",
-        "..XXXX.",
-        ".XX.XX.",
-        "XX..XX.",
-        "XX..XX.",
-        "XXXXXXX",
-        "XXXXXXX",
-        "....XX.",
-        "....XX.",
-        "....XX.",
-    ];
-    for (dy, row) in FOUR_GLYPH.iter().enumerate() {
-        for (dx, ch) in row.bytes().enumerate() {
-            if ch == b'X' {
-                img[9 + dy][17 + dx] = 4;
-            }
+
+    fn encrypt64(&self, y0: &mut u32, y1: &mut u32) {
+        let mut y = *y0;
+        let mut x = *y1;
+        for i in 0..=0x0F {
+            let z = self.keybuf[i] ^ x;
+            let a = self.keybuf[0x012 + ((z >> 24) & 0xFF) as usize];
+            let b = self.keybuf[0x112 + ((z >> 16) & 0xFF) as usize];
+            let c = self.keybuf[0x212 + ((z >> 8) & 0xFF) as usize];
+            let d = self.keybuf[0x312 + (z & 0xFF) as usize];
+            x = (a.wrapping_add(b) ^ c).wrapping_add(d) ^ y;
+            y = z;
+        }
+        *y0 = x ^ self.keybuf[0x10];
+        *y1 = y ^ self.keybuf[0x11];
+    }
+
+    fn decrypt64(&self, y0: &mut u32, y1: &mut u32) {
+        let mut y = *y0;
+        let mut x = *y1;
+        for i in (0x02..=0x11).rev() {
+            let z = self.keybuf[i] ^ x;
+            let a = self.keybuf[0x012 + ((z >> 24) & 0xFF) as usize];
+            let b = self.keybuf[0x112 + ((z >> 16) & 0xFF) as usize];
+            let c = self.keybuf[0x212 + ((z >> 8) & 0xFF) as usize];
+            let d = self.keybuf[0x312 + (z & 0xFF) as usize];
+            x = (a.wrapping_add(b) ^ c).wrapping_add(d) ^ y;
+            y = z;
+        }
+        *y0 = x ^ self.keybuf[0x01];
+        *y1 = y ^ self.keybuf[0x00];
+    }
+
+    fn apply_keycode(&mut self, keycode: &mut [u32; 3], modulo: u32) {
+        let mut k1 = keycode[1];
+        let mut k2 = keycode[2];
+        self.encrypt64(&mut k1, &mut k2);
+        keycode[1] = k1;
+        keycode[2] = k2;
+
+        let mut k0 = keycode[0];
+        let mut k1b = keycode[1];
+        self.encrypt64(&mut k0, &mut k1b);
+        keycode[0] = k0;
+        keycode[1] = k1b;
+
+        let mut s0 = 0u32;
+        let mut s1 = 0u32;
+        for i in 0..=0x11 {
+            let word_idx = (i * 4) % modulo as usize;
+            let kc_word = keycode[(word_idx / 4) % 3].swap_bytes();
+            self.keybuf[i] ^= kc_word;
+        }
+        for i in (0..KEYBUF_WORDS).step_by(2) {
+            self.encrypt64(&mut s0, &mut s1);
+            self.keybuf[i] = s1;
+            self.keybuf[i + 1] = s0;
         }
     }
 
-    // Encode 4x4 grid of 8x8 4bpp tiles
-    let mut tile_idx = 0usize;
-    for ty in 0..4 {
-        for tx in 0..4 {
-            let tile_base = 0x020 + tile_idx * 32;
-            for py in 0..8 {
-                let ry = ty * 8 + py;
-                for px_pair in 0..4 {
-                    let rx = tx * 8 + px_pair * 2;
-                    let lo = img[ry][rx] & 0x0F;
-                    let hi = img[ry][rx + 1] & 0x0F;
-                    banner[tile_base + py * 4 + px_pair] = lo | (hi << 4);
-                }
-            }
-            tile_idx += 1;
+    fn init_keycode(&mut self, idcode: u32, level: u32, modulo: u32) {
+        let mut keycode = [idcode, idcode / 2, idcode.wrapping_shl(1)];
+        if level >= 1 {
+            self.apply_keycode(&mut keycode, modulo * 4);
+        }
+        if level >= 2 {
+            self.apply_keycode(&mut keycode, modulo * 4);
+        }
+        keycode[1] = keycode[1].wrapping_mul(modulo);
+        keycode[2] /= modulo;
+        if level >= 3 {
+            self.apply_keycode(&mut keycode, modulo * 4);
         }
     }
+}
 
-    // Titles (English + Japanese fallback)
-    let title = "R4 Revolution for DS\nHybridEmu";
-    for lang_off in [0x240usize, 0x340usize, 0x440usize, 0x540usize, 0x640usize, 0x740usize] {
-        for (i, unit) in title.encode_utf16().enumerate() {
-            let p = lang_off + i * 2;
-            if p + 2 <= BANNER_LEN {
-                banner[p..p + 2].copy_from_slice(&unit.to_le_bytes());
-            }
-        }
-    }
-
-    // Banner CRC16 over 0x020..0x840 stored at 0x002..0x004
-    let crc = nds_crc16(&banner[0x020..BANNER_LEN]);
-    banner[0x002..0x004].copy_from_slice(&crc.to_le_bytes());
-    banner
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardMode {
+    Unencrypted,
+    Key1,
+    Key2,
 }
 
 #[derive(Clone, Debug)]
@@ -204,101 +144,196 @@ enum TransferKind {
     None,
     Dummy,
     ChipId,
+    HeaderData,
     RomData { offset: usize },
 }
 
 pub struct Slot1Card {
     pub rom: Vec<u8>,
     pub chip_id: u32,
-    pub label: String,
+    pub mode: CardMode,
     pub cmd: [u8; 8],
+    key1: Option<Key1Cipher>,
     transfer: TransferKind,
     cursor: usize,
 }
 
 impl Slot1Card {
-    /// Builds a virtual R4 Revolution for DS Slot-1 cartridge.
-    /// Uses `boot_logo` extracted at runtime from user-supplied files if available.
-    pub fn new_r4(boot_logo: Option<[u8; LOGO_LEN]>) -> Self {
-        let mut rom = vec![0u8; ROM_MIN_LEN];
-        rom[0x00..0x0C].copy_from_slice(b"R4DS MENU\0\0\0");
-        rom[0x0C..0x10].copy_from_slice(b"R4DS");
-        rom[0x10..0x12].copy_from_slice(b"01");
-        rom[0x14] = 0x00; // Device capacity (128 KiB class)
-        rom[0x68..0x6C].copy_from_slice(&(BANNER_OFFSET as u32).to_le_bytes());
-        rom[0x80..0x84].copy_from_slice(&(ROM_MIN_LEN as u32).to_le_bytes());
-        rom[0x84..0x88].copy_from_slice(&0x4000u32.to_le_bytes());
-
-        if let Some(logo) = boot_logo {
-            rom[0xC0..0xC0 + LOGO_LEN].copy_from_slice(&logo);
-        }
-        let logo_crc = nds_crc16(&rom[0xC0..0xC0 + LOGO_LEN]);
-        rom[0x15C..0x15E].copy_from_slice(&logo_crc.to_le_bytes());
-
-        let hdr_crc = nds_crc16(&rom[0x00..0x15E]);
-        rom[0x15E..0x160].copy_from_slice(&hdr_crc.to_le_bytes());
-
-        let banner = build_r4_banner();
-        rom[BANNER_OFFSET..BANNER_OFFSET + BANNER_LEN].copy_from_slice(&banner);
-
+    pub fn from_rom(rom: Vec<u8>) -> Self {
+        let chip_id = chip_id_for_rom_len(rom.len());
         Self {
             rom,
-            chip_id: CARD_CHIP_ID,
-            label: "R4 Revolution for DS".to_owned(),
+            chip_id,
+            mode: CardMode::Unencrypted,
             cmd: [0; 8],
+            key1: None,
             transfer: TransferKind::None,
             cursor: 0,
         }
     }
 
-    /// Loads a user-supplied Slot-1 `.nds` ROM (e.g. `HybridEmu/r4.nds`).
-    pub fn from_rom(rom: Vec<u8>, label: String) -> Self {
-        Self {
-            rom,
-            chip_id: CARD_CHIP_ID,
-            label,
-            cmd: [0; 8],
-            transfer: TransferKind::None,
-            cursor: 0,
-        }
-    }
+    /// Initializes KEY1 Blowfish command decryption using the loaded `bios7.bin`,
+    /// and re-encrypts decrypted Secure Area dumps (`0xE7FFDEFF`) in-place so the
+    /// real DS BIOS validates `"encryObj"` and displays the cartridge on the home menu.
+    pub fn init_key1(&mut self, bios7: &[u8]) {
+        if self.rom.len() >= 0x10 {
+            let gamecode = u32::from_le_bytes([
+                self.rom[0x0C],
+                self.rom[0x0D],
+                self.rom[0x0E],
+                self.rom[0x0F],
+            ]);
+            self.key1 = Key1Cipher::from_bios7(gamecode, bios7);
 
-    pub fn load_from_hybrid_dir(hybrid_emu_dir: &Path) -> Self {
-        let custom_r4 = hybrid_emu_dir.join("r4.nds");
-        if custom_r4.is_file() {
-            if let Ok(bytes) = std::fs::read(&custom_r4) {
-                if bytes.len() >= 0x200 {
-                    return Self::from_rom(bytes, "R4 Card (r4.nds)".to_owned());
+            if self.rom.len() >= 0x4800 && self.rom[0x4000..0x4004] == [0xFF, 0xDE, 0xFF, 0xE7] {
+                if let (Some(k2), Some(k3)) = (
+                    Key1Cipher::from_bios7_level(gamecode, bios7, 2),
+                    Key1Cipher::from_bios7_level(gamecode, bios7, 3),
+                ) {
+                    // Restore standard Secure Area header marker, then encrypt with level 3
+                    // and double-encrypt the first 8 bytes with level 2 (per GBATEK).
+                    self.rom[0x4000..0x4008].copy_from_slice(b"encryObj");
+                    for off in (0x4000..0x4800).step_by(8) {
+                        let mut lo = u32::from_le_bytes([
+                            self.rom[off],
+                            self.rom[off + 1],
+                            self.rom[off + 2],
+                            self.rom[off + 3],
+                        ]);
+                        let mut hi = u32::from_le_bytes([
+                            self.rom[off + 4],
+                            self.rom[off + 5],
+                            self.rom[off + 6],
+                            self.rom[off + 7],
+                        ]);
+                        k3.encrypt64(&mut lo, &mut hi);
+                        self.rom[off..off + 4].copy_from_slice(&lo.to_le_bytes());
+                        self.rom[off + 4..off + 8].copy_from_slice(&hi.to_le_bytes());
+                    }
+                    let mut lo = u32::from_le_bytes([
+                        self.rom[0x4000],
+                        self.rom[0x4001],
+                        self.rom[0x4002],
+                        self.rom[0x4003],
+                    ]);
+                    let mut hi = u32::from_le_bytes([
+                        self.rom[0x4004],
+                        self.rom[0x4005],
+                        self.rom[0x4006],
+                        self.rom[0x4007],
+                    ]);
+                    k2.encrypt64(&mut lo, &mut hi);
+                    self.rom[0x4000..0x4004].copy_from_slice(&lo.to_le_bytes());
+                    self.rom[0x4004..0x4008].copy_from_slice(&hi.to_le_bytes());
                 }
             }
         }
-        let logo = find_boot_logo_in_dir(hybrid_emu_dir);
-        Self::new_r4(logo)
     }
 
     pub fn start_command(&mut self) {
         self.cursor = 0;
-        self.transfer = match self.cmd[0] {
-            0x9F => TransferKind::Dummy,
-            0x00 => TransferKind::RomData { offset: 0 },
-            0x90 | 0xB8 => TransferKind::ChipId,
-            0xB7 => {
-                let raw = u32::from_be_bytes([
-                    self.cmd[1],
-                    self.cmd[2],
-                    self.cmd[3],
-                    self.cmd[4],
-                ]) as usize;
-                TransferKind::RomData { offset: raw }
+
+        match self.mode {
+            CardMode::Unencrypted => match self.cmd[0] {
+                0x9F => self.transfer = TransferKind::Dummy,
+                0x00 => self.transfer = TransferKind::HeaderData,
+                0x90 => self.transfer = TransferKind::ChipId,
+                0x3C => {
+                    self.mode = CardMode::Key1;
+                    self.transfer = TransferKind::Dummy;
+                }
+                0xB7 => {
+                    let raw = u32::from_be_bytes([
+                        self.cmd[1],
+                        self.cmd[2],
+                        self.cmd[3],
+                        self.cmd[4],
+                    ]) as usize;
+                    let off = if raw < 0x8000 { 0x8000 | (raw & 0x1FF) } else { raw };
+                    self.transfer = TransferKind::RomData { offset: off };
+                }
+                0xB8 => self.transfer = TransferKind::ChipId,
+                _ => self.transfer = TransferKind::Dummy,
+            },
+            CardMode::Key1 => {
+                // Decrypt 64-bit KEY1 command when Blowfish keybuf is initialized.
+                let dec_bytes = if let Some(k1) = &self.key1 {
+                    let mut lo = u32::from_be_bytes([self.cmd[4], self.cmd[5], self.cmd[6], self.cmd[7]]);
+                    let mut hi = u32::from_be_bytes([self.cmd[0], self.cmd[1], self.cmd[2], self.cmd[3]]);
+                    k1.decrypt64(&mut lo, &mut hi);
+                    let hb = hi.to_be_bytes();
+                    let lb = lo.to_be_bytes();
+                    [hb[0], hb[1], hb[2], hb[3], lb[0], lb[1], lb[2], lb[3]]
+                } else {
+                    self.cmd
+                };
+                let op = dec_bytes[0] >> 4;
+                match op {
+                    0x4 => {
+                        // Activate KEY2 ack
+                        self.transfer = TransferKind::Dummy;
+                    }
+                    0x1 => {
+                        // KEY1 Get Chip ID
+                        self.transfer = TransferKind::ChipId;
+                    }
+                    0x2 => {
+                        // GBATEK KEY1 command `2bbbbiiijjjjkkkk`: read 4 KiB Secure Area block
+                        // at offset `bbbb * 0x1000` (bbbb = 0x0004..=0x0007).
+                        let block = (((dec_bytes[0] & 0x0F) as usize) << 12)
+                            | ((dec_bytes[1] as usize) << 4)
+                            | ((dec_bytes[2] as usize) >> 4);
+                        let off = if (4..=7).contains(&block) {
+                            block * 0x1000
+                        } else {
+                            0x4000 + (block & 3) * 0x1000
+                        };
+                        self.transfer = TransferKind::RomData { offset: off };
+                    }
+                    0xA => {
+                        // Enter KEY2 (Main Data Mode)
+                        self.mode = CardMode::Key2;
+                        self.transfer = TransferKind::Dummy;
+                    }
+                    _ => self.transfer = TransferKind::Dummy,
+                }
             }
-            _ => TransferKind::Dummy,
-        };
+            CardMode::Key2 => match self.cmd[0] {
+                0xB8 | 0x90 => self.transfer = TransferKind::ChipId,
+                0x00 => self.transfer = TransferKind::HeaderData,
+                0xB7 => {
+                    let raw = u32::from_be_bytes([
+                        self.cmd[1],
+                        self.cmd[2],
+                        self.cmd[3],
+                        self.cmd[4],
+                    ]) as usize;
+                    let off = if raw < 0x8000 { 0x8000 | (raw & 0x1FF) } else { raw };
+                    self.transfer = TransferKind::RomData { offset: off };
+                }
+                _ => self.transfer = TransferKind::Dummy,
+            },
+        }
     }
 
     pub fn read_word(&mut self) -> u32 {
         let word = match self.transfer {
             TransferKind::None | TransferKind::Dummy => 0xFFFF_FFFF,
             TransferKind::ChipId => self.chip_id,
+            TransferKind::HeaderData => {
+                // DS hardware returns header bytes 0x000..0x1FF (repeating cleanly on larger reads).
+                let pos = self.cursor & 0x1FF;
+                if pos + 4 <= self.rom.len() {
+                    u32::from_le_bytes([
+                        self.rom[pos],
+                        self.rom[pos + 1],
+                        self.rom[pos + 2],
+                        self.rom[pos + 3],
+                    ])
+                } else {
+                    0xFFFF_FFFF
+                }
+            }
             TransferKind::RomData { offset } => {
                 let pos = offset.wrapping_add(self.cursor);
                 if pos + 4 <= self.rom.len() {
@@ -323,34 +358,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn r4_card_serves_valid_header_chip_id_and_banner() {
-        let mut card = Slot1Card::new_r4(None);
+    fn key1_transition_and_key2_banner_read() {
+        let mut rom = vec![0u8; 0x1_0000];
+        rom[0x0C..0x10].copy_from_slice(b"TEST");
+        rom[0x4000..0x4004].copy_from_slice(&0xAAAA_4000u32.to_le_bytes());
+        rom[0x5000..0x5004].copy_from_slice(&0xBBBB_5000u32.to_le_bytes());
+        rom[0x6000..0x6004].copy_from_slice(&0xCCCC_6000u32.to_le_bytes());
+        rom[0x7000..0x7004].copy_from_slice(&0xDDDD_7000u32.to_le_bytes());
+        rom[0x8000..0x8004].copy_from_slice(&0x1234_0001u32.to_le_bytes());
 
-        // Chip ID command (0x90)
-        card.cmd = [0x90, 0, 0, 0, 0, 0, 0, 0];
-        card.start_command();
-        assert_eq!(card.read_word(), CARD_CHIP_ID);
+        // Synthetic non-copyrighted table in place of bios7.bin for unit testing cipher symmetry
+        let mut fake_bios7 = vec![0u8; 0x2000];
+        for i in 0..KEYBUF_BYTES {
+            fake_bios7[0x30 + i] = ((i.wrapping_mul(37)) ^ 0xA5) as u8;
+        }
 
-        // Header read command (0x00)
+        let mut card = Slot1Card::from_rom(rom);
+        card.init_key1(&fake_bios7);
+        assert_eq!(card.chip_id, 0x0000_00C2);
+
+        // 0x00 unencrypted header read
         card.cmd = [0x00, 0, 0, 0, 0, 0, 0, 0];
         card.start_command();
-        let w0 = card.read_word();
-        assert_eq!(&w0.to_le_bytes(), b"R4DS");
+        assert_eq!(card.mode, CardMode::Unencrypted);
 
-        // Header CRC16 must match 0x15E..0x160
-        let stored_crc = u16::from_le_bytes([card.rom[0x15E], card.rom[0x15F]]);
-        assert_eq!(nds_crc16(&card.rom[0x00..0x15E]), stored_crc);
+        // 0x3C enters KEY1
+        card.cmd = [0x3C, 0, 0, 0, 0, 0, 0, 0];
+        card.start_command();
+        assert_eq!(card.mode, CardMode::Key1);
 
-        // Banner read command (0xB7 at 0x8000)
-        let off = (BANNER_OFFSET as u32).to_be_bytes();
+        // Encrypt 0x1000_0000_0000_0000 (KEY1 Get Chip ID)
+        let k1 = card.key1.clone().unwrap();
+        let (mut lo, mut hi) = (0u32, 0x1000_0000u32);
+        k1.encrypt64(&mut lo, &mut hi);
+        card.cmd[0..4].copy_from_slice(&hi.to_be_bytes());
+        card.cmd[4..8].copy_from_slice(&lo.to_be_bytes());
+        card.start_command();
+        assert_eq!(card.read_word(), card.chip_id);
+
+        // Verify all four KEY1 `2bbbb...` Secure Area 4 KiB pages (0x4000..=0x7000).
+        for (blk, expected) in [
+            (4u32, 0xAAAA_4000u32),
+            (5u32, 0xBBBB_5000u32),
+            (6u32, 0xCCCC_6000u32),
+            (7u32, 0xDDDD_7000u32),
+        ] {
+            let (mut lo_s, mut hi_s) = (0u32, 0x2000_0000u32 | (blk << 12));
+            k1.encrypt64(&mut lo_s, &mut hi_s);
+            card.cmd[0..4].copy_from_slice(&hi_s.to_be_bytes());
+            card.cmd[4..8].copy_from_slice(&lo_s.to_be_bytes());
+            card.start_command();
+            assert_eq!(card.read_word(), expected, "mismatch for KEY1 block {blk}");
+        }
+
+        // Encrypt 0xA000_0000_0000_0000 (Enter KEY2)
+        let (mut lo2, mut hi2) = (0u32, 0xA000_0000u32);
+        k1.encrypt64(&mut lo2, &mut hi2);
+        card.cmd[0..4].copy_from_slice(&hi2.to_be_bytes());
+        card.cmd[4..8].copy_from_slice(&lo2.to_be_bytes());
+        card.start_command();
+        assert_eq!(card.mode, CardMode::Key2);
+
+        // 0xB7 reads offset 0x8000 in KEY2 mode
+        let off = 0x8000u32.to_be_bytes();
         card.cmd = [0xB7, off[0], off[1], off[2], off[3], 0, 0, 0];
         card.start_command();
-        let banner_hdr = card.read_word();
-        assert_eq!(banner_hdr & 0xFFFF, 0x0001); // banner version 1
-        let banner_crc = (banner_hdr >> 16) as u16;
-        assert_eq!(
-            nds_crc16(&card.rom[BANNER_OFFSET + 0x020..BANNER_OFFSET + BANNER_LEN]),
-            banner_crc
-        );
+        assert_eq!(card.read_word(), 0x1234_0001);
     }
 }

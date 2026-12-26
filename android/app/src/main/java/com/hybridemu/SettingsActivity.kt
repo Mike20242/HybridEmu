@@ -3,7 +3,6 @@ package com.hybridemu
 import android.app.Activity
 import android.content.Intent
 import android.content.SharedPreferences
-import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -32,10 +31,10 @@ class SettingsActivity : Activity() {
     private lateinit var bios9Pill: TextView
     private lateinit var firmwarePill: TextView
     private lateinit var gbaBiosPill: TextView
-    private lateinit var importStatus: TextView
+    private lateinit var sdCardPill: TextView
+    private lateinit var scanStatus: TextView
     private lateinit var chooseFolderButton: TextView
-    private lateinit var importDsButton: TextView
-    private lateinit var importGbaBiosButton: TextView
+    private lateinit var rescanButton: TextView
 
     private val biosDirectory by lazy { File(filesDir, "HybridEmu") }
 
@@ -45,13 +44,14 @@ class SettingsActivity : Activity() {
         buildScreen()
         UiTheme.hideSystemBars(this)
         restoreSettings()
-        refreshBiosStatus()
+        refreshStatus()
+        storageFolderUri()?.let { uri -> scanFolderAsync(uri, showToast = false) }
     }
 
     override fun onResume() {
         super.onResume()
         UiTheme.hideSystemBars(this)
-        refreshBiosStatus()
+        refreshStatus()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -110,7 +110,7 @@ class SettingsActivity : Activity() {
             letterSpacing = -0.02f
         })
         titleCol.addView(TextView(this).apply {
-            text = "BIOS files, storage, and display"
+            text = "HybridEmu folder, BIOS status, and display"
             textSize = 13f
             setTextColor(UiTheme.TEXT_SECONDARY)
         })
@@ -118,14 +118,14 @@ class SettingsActivity : Activity() {
         header.addView(titleCol)
         content.addView(header)
 
-        // BIOS & Storage Card
+        // BIOS & HybridEmu Folder Card
         val biosCard = makeCard()
         val biosHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         biosHeader.addView(
-            UiTheme.makeMicroLabel(this, "BIOS Files").apply {
+            UiTheme.makeMicroLabel(this, "HybridEmu Folder").apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
         )
@@ -140,22 +140,22 @@ class SettingsActivity : Activity() {
         biosCard.addView(biosHeader)
 
         biosCard.addView(TextView(this).apply {
-            text = "DS Mode (Required)"
+            text = "BIOS Files"
             textSize = 17f
             setTextColor(UiTheme.TEXT_PRIMARY)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setPadding(0, UiTheme.dp(this@SettingsActivity, 12), 0, UiTheme.dp(this@SettingsActivity, 4))
         })
         biosCard.addView(TextView(this).apply {
-            text = "Importing DS.zip immediately extracts bios7.bin, bios9.bin, and firmware.bin " +
-                "straight into the HybridEmu folder."
+            text = "Select the HybridEmu folder containing bios7.bin, bios9.bin, firmware.bin, " +
+                "and gba_bios.bin. Valid files are detected automatically."
             textSize = 13f
             setTextColor(UiTheme.TEXT_SECONDARY)
             setLineSpacing(UiTheme.dpf(this@SettingsActivity, 2f), 1f)
         })
 
-        // Status chips row
-        val chipRow = LinearLayout(this).apply {
+        // DS BIOS chips row
+        val dsChipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -165,113 +165,84 @@ class SettingsActivity : Activity() {
         bios7Pill = statusChip("bios7.bin", false)
         bios9Pill = statusChip("bios9.bin", false)
         firmwarePill = statusChip("firmware.bin", false)
-        chipRow.addView(bios7Pill, chipParams(marginEndDp = 6))
-        chipRow.addView(bios9Pill, chipParams(marginEndDp = 6))
-        chipRow.addView(firmwarePill, chipParams(marginEndDp = 0))
-        biosCard.addView(chipRow)
+        dsChipRow.addView(bios7Pill, chipParams(marginEndDp = 6))
+        dsChipRow.addView(bios9Pill, chipParams(marginEndDp = 6))
+        dsChipRow.addView(firmwarePill, chipParams(marginEndDp = 0))
+        biosCard.addView(dsChipRow)
+
+        // GBA BIOS & SD Card chips row
+        val extraChipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiTheme.dp(this@SettingsActivity, 8) }
+        }
+        gbaBiosPill = statusChip("gba_bios.bin", false)
+        sdCardPill = UiTheme.makePill(
+            this,
+            "SD Card (Soon)",
+            UiTheme.TEXT_MUTED,
+            UiTheme.NEUTRAL_BG,
+            UiTheme.BORDER
+        )
+        extraChipRow.addView(gbaBiosPill, chipParams(marginEndDp = 6))
+        extraChipRow.addView(sdCardPill, chipParams(marginEndDp = 0))
+        biosCard.addView(extraChipRow)
 
         folderSummary = TextView(this).apply {
             textSize = 12.5f
             setTextColor(UiTheme.TEXT_MUTED)
-            setPadding(0, UiTheme.dp(this@SettingsActivity, 14), 0, UiTheme.dp(this@SettingsActivity, 8))
+            setPadding(0, UiTheme.dp(this@SettingsActivity, 14), 0, UiTheme.dp(this@SettingsActivity, 10))
         }
         biosCard.addView(folderSummary)
 
         chooseFolderButton = UiTheme.makeActionButton(
             context = this,
-            label = "Choose phone HybridEmu folder",
-            fillColor = UiTheme.SURFACE_ALT,
-            textColor = UiTheme.TEXT_PRIMARY,
-            strokeColor = UiTheme.BORDER,
-            heightDp = 46,
+            label = "Choose HybridEmu folder",
+            fillColor = UiTheme.ACCENT,
+            textColor = UiTheme.ACCENT_DARK,
+            heightDp = 48,
             onClick = ::openFolderPicker
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = UiTheme.dp(this@SettingsActivity, 10) }
+            )
         }
         biosCard.addView(chooseFolderButton)
 
-        importDsButton = UiTheme.makeActionButton(
+        rescanButton = UiTheme.makeActionButton(
             context = this,
-            label = "Import DS.zip",
-            fillColor = UiTheme.ACCENT,
-            textColor = UiTheme.ACCENT_DARK,
-            heightDp = 48,
-            onClick = { openFilePicker(REQUEST_DS_ZIP) }
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        biosCard.addView(importDsButton)
-
-        // Divider
-        biosCard.addView(View(this).apply {
-            setBackgroundColor(UiTheme.BORDER)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                UiTheme.dp(this@SettingsActivity, 1)
-            ).apply {
-                topMargin = UiTheme.dp(this@SettingsActivity, 18)
-                bottomMargin = UiTheme.dp(this@SettingsActivity, 16)
-            }
-        })
-
-        // GBA BIOS row
-        val gbaHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        gbaHeader.addView(TextView(this).apply {
-            text = "GBA BIOS (Optional)"
-            textSize = 15.5f
-            setTextColor(UiTheme.TEXT_PRIMARY)
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        gbaBiosPill = UiTheme.makePill(
-            this,
-            "OPTIONAL",
-            UiTheme.TEXT_SECONDARY,
-            UiTheme.NEUTRAL_BG,
-            UiTheme.NEUTRAL_BORDER
-        )
-        gbaHeader.addView(gbaBiosPill)
-        biosCard.addView(gbaHeader)
-
-        biosCard.addView(TextView(this).apply {
-            text = "16 KiB gba_bios.bin to play the GBA boot animation before launching a cartridge."
-            textSize = 12.5f
-            setTextColor(UiTheme.TEXT_SECONDARY)
-            setPadding(0, UiTheme.dp(this@SettingsActivity, 4), 0, UiTheme.dp(this@SettingsActivity, 12))
-        })
-
-        importGbaBiosButton = UiTheme.makeActionButton(
-            context = this,
-            label = "Import gba_bios.bin",
+            label = "Rescan folder",
             fillColor = UiTheme.SURFACE_ALT,
             textColor = UiTheme.TEXT_PRIMARY,
             strokeColor = UiTheme.BORDER,
-            heightDp = 46,
-            onClick = { openFilePicker(REQUEST_GBA_BIOS) }
+            heightDp = 44,
+            onClick = {
+                val uri = storageFolderUri()
+                if (uri != null) {
+                    scanFolderAsync(uri, showToast = true)
+                } else {
+                    openFolderPicker()
+                }
+            }
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { topMargin = UiTheme.dp(this@SettingsActivity, 10) }
+            visibility = View.GONE
         }
-        biosCard.addView(importGbaBiosButton)
+        biosCard.addView(rescanButton)
 
-        importStatus = TextView(this).apply {
+        scanStatus = TextView(this).apply {
             textSize = 12.5f
             setTextColor(UiTheme.ACCENT)
             visibility = View.GONE
             setPadding(0, UiTheme.dp(this@SettingsActivity, 10), 0, 0)
         }
-        biosCard.addView(importStatus)
+        biosCard.addView(scanStatus)
 
         content.addView(biosCard)
 
@@ -392,39 +363,16 @@ class SettingsActivity : Activity() {
         )
     }
 
-    private fun openFilePicker(requestCode: Int) {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            if (requestCode == REQUEST_DS_ZIP) {
-                type = "*/*"
-                putExtra(
-                    Intent.EXTRA_MIME_TYPES,
-                    arrayOf(
-                        "application/zip",
-                        "application/x-zip-compressed",
-                        "application/octet-stream"
-                    )
-                )
-            } else {
-                type = "*/*"
-            }
-        }
-        startActivityForResult(intent, requestCode)
-    }
-
     @Deprecated("Uses the platform document picker for broad Android compatibility.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data?.data == null) return
-        val uri = data.data ?: return
-        try {
-            when (requestCode) {
-                REQUEST_STORAGE_FOLDER -> selectStorageFolder(uri, data.flags)
-                REQUEST_DS_ZIP -> importDsZipAsync(uri)
-                REQUEST_GBA_BIOS -> importGbaBiosAsync(uri)
+        if (requestCode == REQUEST_STORAGE_FOLDER) {
+            try {
+                selectStorageFolder(data.data!!, data.flags)
+            } catch (error: Exception) {
+                Toast.makeText(this, error.message ?: "Could not open folder.", Toast.LENGTH_LONG).show()
             }
-        } catch (error: Exception) {
-            message("Import failed: ${error.message ?: "unknown error"}")
         }
     }
 
@@ -438,228 +386,166 @@ class SettingsActivity : Activity() {
             (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         contentResolver.takePersistableUriPermission(uri, persistableFlags)
         preferences.edit().putString(KEY_STORAGE_FOLDER, uri.toString()).apply()
-        refreshBiosStatus()
+        refreshStatus()
+        scanFolderAsync(uri, showToast = true)
+    }
 
-        // If BIOS files already exist in app storage, sync them straight into the chosen HybridEmu folder.
-        val existingFiles = (DS_BIOS_FILES + "gba_bios.bin").filter { File(biosDirectory, it).isFile }
-        if (existingFiles.isNotEmpty()) {
-            setStatus("Syncing existing BIOS files into HybridEmu/…", UiTheme.ACCENT)
-            Thread({
-                try {
-                    mirrorFilesToPhoneFolder(existingFiles)
-                    runOnUiThread {
-                        refreshBiosStatus()
-                        setStatus("Synced ${existingFiles.joinToString(", ")} to HybridEmu/.", UiTheme.ACCENT)
-                        message("Phone HybridEmu folder selected and synced.")
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread {
-                        setStatus("Sync failed: ${e.message ?: "unknown error"}", UiTheme.DANGER)
-                        message("Sync failed: ${e.message ?: "unknown error"}")
+    private fun copyDocFileIfValid(doc: DocumentFile, destName: String, validSizes: LongArray?, maxBytes: Long): Boolean {
+        val size = doc.length()
+        if (size <= 0L || size > maxBytes) return false
+        if (validSizes != null && validSizes.none { it == size }) return false
+
+        if (!biosDirectory.exists() && !biosDirectory.mkdirs()) {
+            throw IOException("Could not create app storage folder.")
+        }
+        val tmp = File(biosDirectory, ".$destName.importing")
+        val dst = File(biosDirectory, destName)
+        try {
+            var total = 0L
+            contentResolver.openInputStream(doc.uri)?.use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxBytes) {
+                            throw IOException("$destName exceeds maximum allowed size.")
+                        }
+                        out.write(buf, 0, n)
                     }
                 }
-            }, "HybridEmu-SyncBios").start()
-        } else {
-            message("Phone HybridEmu folder selected.")
+            } ?: return false
+
+            if (validSizes != null && validSizes.none { it == total }) return false
+
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    dst.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            return true
+        } finally {
+            if (tmp.exists()) tmp.delete()
         }
     }
 
-    private fun importDsZipAsync(uri: Uri) {
-        if (!biosDirectory.exists() && !biosDirectory.mkdirs()) {
-            throw IOException("Could not create the HybridEmu storage folder.")
-        }
+    private fun scanFolderAsync(treeUri: Uri, showToast: Boolean) {
         setBusy(true)
-        setStatus("Extracting DS.zip straight into HybridEmu/…", UiTheme.ACCENT)
+        setStatus("Scanning HybridEmu folder for BIOS files…", UiTheme.ACCENT)
 
         Thread({
-            val tempZip = File(biosDirectory, ".DS.zip.importing")
             try {
-                contentResolver.openInputStream(uri)?.use { input ->
-                    tempZip.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var total = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            if (total > MAX_DS_ARCHIVE_BYTES) {
-                                throw IOException("DS.zip exceeds allowed size (2 MiB).")
-                            }
-                            output.write(buffer, 0, count)
-                        }
+                val root = DocumentFile.fromTreeUri(this, treeUri)
+                    ?: throw IOException("Selected HybridEmu folder is no longer accessible.")
+                val children = root.listFiles().filter { it.isFile }
+                val byLowerName = children.associateBy { (it.name ?: "").lowercase() }
+
+                val synced = mutableListOf<String>()
+
+                byLowerName["bios7.bin"]?.let {
+                    if (copyDocFileIfValid(it, "bios7.bin", longArrayOf(16L * 1024), 16L * 1024)) {
+                        synced.add("bios7.bin")
                     }
-                } ?: throw IOException("The selected file could not be opened.")
-
-                val err = extractDsZip(tempZip.absolutePath, biosDirectory.absolutePath)
-                if (err.isNotEmpty()) throw IOException(err)
-
-                // Immediately export extracted contents straight into phone storage HybridEmu/ (no subfolder).
-                val mirrored = storageFolderUri() != null
-                if (mirrored) {
-                    mirrorFilesToPhoneFolder(DS_BIOS_FILES)
+                }
+                byLowerName["bios9.bin"]?.let {
+                    if (copyDocFileIfValid(it, "bios9.bin", longArrayOf(4L * 1024), 4L * 1024)) {
+                        synced.add("bios9.bin")
+                    }
+                }
+                byLowerName["firmware.bin"]?.let {
+                    if (copyDocFileIfValid(it, "firmware.bin", longArrayOf(128L * 1024, 256L * 1024), 256L * 1024)) {
+                        synced.add("firmware.bin")
+                    }
+                }
+                byLowerName["gba_bios.bin"]?.let {
+                    if (copyDocFileIfValid(it, "gba_bios.bin", longArrayOf(16L * 1024), 16L * 1024)) {
+                        synced.add("gba_bios.bin")
+                    }
                 }
 
                 runOnUiThread {
                     setBusy(false)
-                    refreshBiosStatus()
-                    val msg = if (mirrored) {
-                        "Extracted bios7.bin, bios9.bin, and firmware.bin into HybridEmu/."
-                    } else {
-                        "Extracted into app HybridEmu/. Pick your phone HybridEmu folder to export there too."
+                    refreshStatus()
+                    val dsReady = isDsReady()
+                    val gbaReady = isGbaReady()
+                    val msg = when {
+                        dsReady && gbaReady -> "All BIOS files ready (${synced.joinToString(", ")})."
+                        synced.isNotEmpty() -> "Detected: ${synced.joinToString(", ")}."
+                        else -> "No matching BIOS files found in HybridEmu folder."
                     }
-                    setStatus(msg, if (mirrored) UiTheme.ACCENT else UiTheme.WARN)
-                    message(msg)
+                    setStatus(msg, if (dsReady || gbaReady) UiTheme.ACCENT else UiTheme.WARN)
+                    if (showToast) {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
                 }
             } catch (error: Exception) {
                 runOnUiThread {
                     setBusy(false)
-                    refreshBiosStatus()
-                    val msg = "Import failed: ${error.message ?: "unknown error"}"
+                    refreshStatus()
+                    val msg = "Scan failed: ${error.message ?: "unknown error"}"
                     setStatus(msg, UiTheme.DANGER)
-                    message(msg)
-                }
-            } finally {
-                if (tempZip.exists()) tempZip.delete()
-            }
-        }, "HybridEmu-Extract-DS").start()
-    }
-
-    private fun importGbaBiosAsync(uri: Uri) {
-        if (!biosDirectory.exists() && !biosDirectory.mkdirs()) {
-            throw IOException("Could not create the HybridEmu storage folder.")
-        }
-        setBusy(true)
-        setStatus("Importing gba_bios.bin into HybridEmu/…", UiTheme.ACCENT)
-
-        Thread({
-            val temporary = File(biosDirectory, ".gba_bios.bin.importing")
-            val destination = File(biosDirectory, "gba_bios.bin")
-            try {
-                contentResolver.openInputStream(uri)?.use { input ->
-                    temporary.outputStream().use { output ->
-                        val buffer = ByteArray(8192)
-                        var total = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            if (total > MAX_GBA_BIOS_BYTES) {
-                                throw IOException("gba_bios.bin must be exactly 16 KiB.")
-                            }
-                            output.write(buffer, 0, count)
-                        }
+                    if (showToast) {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                     }
-                } ?: throw IOException("The selected file could not be opened.")
-
-                val validationError = validateGbaBios(temporary.absolutePath)
-                if (validationError.isNotEmpty()) throw IOException(validationError)
-
-                try {
-                    Files.move(
-                        temporary.toPath(),
-                        destination.toPath(),
-                        StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING
-                    )
-                } catch (_: AtomicMoveNotSupportedException) {
-                    Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
                 }
-
-                val mirrored = storageFolderUri() != null
-                if (mirrored) {
-                    mirrorFilesToPhoneFolder(listOf("gba_bios.bin"))
-                }
-
-                runOnUiThread {
-                    setBusy(false)
-                    refreshBiosStatus()
-                    val msg = if (mirrored) {
-                        "Imported gba_bios.bin into HybridEmu/."
-                    } else {
-                        "Imported gba_bios.bin into app HybridEmu/."
-                    }
-                    setStatus(msg, UiTheme.ACCENT)
-                    message(msg)
-                }
-            } catch (error: Exception) {
-                runOnUiThread {
-                    setBusy(false)
-                    refreshBiosStatus()
-                    val msg = "Import failed: ${error.message ?: "unknown error"}"
-                    setStatus(msg, UiTheme.DANGER)
-                    message(msg)
-                }
-            } finally {
-                if (temporary.exists()) temporary.delete()
             }
-        }, "HybridEmu-Import-GBA-BIOS").start()
-    }
-
-    private fun mirrorFilesToPhoneFolder(fileNames: List<String>) {
-        val treeUri = storageFolderUri() ?: return
-        val root = DocumentFile.fromTreeUri(this, treeUri)
-            ?: throw IOException("The selected HybridEmu folder is no longer available.")
-
-        for (fileName in fileNames) {
-            val src = File(biosDirectory, fileName)
-            if (!src.isFile) continue
-            val existing = root.findFile(fileName)
-            val target = if (existing != null && existing.isFile) {
-                existing
-            } else {
-                root.createFile("application/octet-stream", fileName)
-                    ?: throw IOException("Could not create $fileName in HybridEmu/.")
-            }
-            contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
-                src.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
-            } ?: throw IOException("Could not write $fileName to HybridEmu/.")
-        }
+        }, "HybridEmu-ScanFolder").start()
     }
 
     private fun setBusy(busy: Boolean) {
         val alpha = if (busy) 0.55f else 1f
         chooseFolderButton.isEnabled = !busy
         chooseFolderButton.alpha = alpha
-        importDsButton.isEnabled = !busy
-        importDsButton.alpha = alpha
-        importGbaBiosButton.isEnabled = !busy
-        importGbaBiosButton.alpha = alpha
+        rescanButton.isEnabled = !busy
+        rescanButton.alpha = alpha
     }
 
     private fun setStatus(text: String, color: Int) {
-        importStatus.text = text
-        importStatus.setTextColor(color)
-        importStatus.visibility = View.VISIBLE
+        scanStatus.text = text
+        scanStatus.setTextColor(color)
+        scanStatus.visibility = View.VISIBLE
     }
 
     private fun storageFolderUri(): Uri? =
         preferences.getString(KEY_STORAGE_FOLDER, null)?.let(Uri::parse)
 
-    private fun refreshBiosStatus() {
+    private fun isDsReady(): Boolean =
+        File(biosDirectory, "bios7.bin").isFile &&
+            File(biosDirectory, "bios9.bin").isFile &&
+            File(biosDirectory, "firmware.bin").isFile
+
+    private fun isGbaReady(): Boolean =
+        File(biosDirectory, "gba_bios.bin").isFile
+
+    private fun refreshStatus() {
         val hasBios7 = File(biosDirectory, "bios7.bin").isFile
         val hasBios9 = File(biosDirectory, "bios9.bin").isFile
         val hasFirmware = File(biosDirectory, "firmware.bin").isFile
-        val hasGbaBios = File(biosDirectory, "gba_bios.bin").isFile
+        val hasGbaBios = isGbaReady()
         val folderReady = storageFolderUri() != null
 
         updateChip(bios7Pill, "bios7.bin", hasBios7)
         updateChip(bios9Pill, "bios9.bin", hasBios9)
         updateChip(firmwarePill, "firmware.bin", hasFirmware)
-
-        if (hasGbaBios) {
-            UiTheme.stylePill(gbaBiosPill, this, "READY", UiTheme.ACCENT, UiTheme.ACCENT_BG, UiTheme.ACCENT_BORDER)
-        } else {
-            UiTheme.stylePill(gbaBiosPill, this, "OPTIONAL", UiTheme.TEXT_SECONDARY, UiTheme.NEUTRAL_BG, UiTheme.NEUTRAL_BORDER)
-        }
+        updateChip(gbaBiosPill, "gba_bios.bin", hasGbaBios)
+        UiTheme.stylePill(sdCardPill, this, "SD Card (Soon)", UiTheme.TEXT_MUTED, UiTheme.NEUTRAL_BG, UiTheme.BORDER)
 
         if (folderReady) {
             UiTheme.stylePill(folderPill, this, "FOLDER LINKED", UiTheme.ACCENT, UiTheme.ACCENT_BG, UiTheme.ACCENT_BORDER)
-            folderSummary.text = "Phone folder: HybridEmu/ (extracted files are exported straight here)"
+            folderSummary.text = "Linked to phone HybridEmu/ folder. Drop BIOS files there anytime and tap Rescan."
             folderSummary.setTextColor(UiTheme.TEXT_SECONDARY)
+            rescanButton.visibility = View.VISIBLE
         } else {
             UiTheme.stylePill(folderPill, this, "NO FOLDER", UiTheme.TEXT_SECONDARY, UiTheme.NEUTRAL_BG, UiTheme.NEUTRAL_BORDER)
-            folderSummary.text = "Optional: select your phone's HybridEmu folder to also export BIOS files there."
+            folderSummary.text = "Pick your phone's HybridEmu folder containing the BIOS files."
             folderSummary.setTextColor(UiTheme.TEXT_MUTED)
+            rescanButton.visibility = View.GONE
         }
     }
 
@@ -671,28 +557,11 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun message(value: String) {
-        Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    }
-
-    private external fun validateDsZip(path: String): String
-    private external fun extractDsZip(zipPath: String, outDir: String): String
-    private external fun validateGbaBios(path: String): String
-
     companion object {
         const val PREFS_NAME = "settings"
         const val KEY_STORAGE_FOLDER = "storage_folder_uri"
         const val KEY_SKIN = "button_skin"
         const val KEY_FILTER = "display_filter"
-        private const val REQUEST_DS_ZIP = 10
-        private const val REQUEST_GBA_BIOS = 11
         private const val REQUEST_STORAGE_FOLDER = 12
-        private const val MAX_DS_ARCHIVE_BYTES = 2L * 1024 * 1024
-        private const val MAX_GBA_BIOS_BYTES = 16L * 1024
-        private val DS_BIOS_FILES = listOf("bios7.bin", "bios9.bin", "firmware.bin")
-
-        init {
-            System.loadLibrary("hybridemu_core")
-        }
     }
 }

@@ -19,6 +19,8 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -43,7 +45,13 @@ class EmulatorActivity : Activity() {
     private var displayFilter: Int = 0
     private var buttonSkin: Int = 0
     private var standaloneGba: Boolean = false
+    private var slot1RomPath: String = ""
+    private var slot1DirectBoot: Boolean = false
+    private var slot2Mode: Int = 0
+    private var hybridDir: String = ""
     private var gbaCartPath: String = ""
+    private var lastRumbleActive: Boolean = false
+    private var vibrator: Vibrator? = null
     @Volatile private var keyMask: Int = 0
     @Volatile private var touchDown: Boolean = false
     @Volatile private var touchX: Int = 0
@@ -62,6 +70,12 @@ class EmulatorActivity : Activity() {
         displayFilter = intent.getIntExtra(EXTRA_DISPLAY_FILTER, 0)
         buttonSkin = intent.getIntExtra(EXTRA_BUTTON_SKIN, 0)
         standaloneGba = intent.getBooleanExtra(EXTRA_STANDALONE_GBA, false)
+        slot1RomPath = intent.getStringExtra(EXTRA_SLOT1_ROM_PATH).orEmpty()
+        slot1DirectBoot = intent.getBooleanExtra(EXTRA_SLOT1_DIRECT_BOOT, false)
+        slot2Mode = intent.getIntExtra(EXTRA_SLOT2_MODE, 0)
+        hybridDir = intent.getStringExtra(EXTRA_HYBRID_DIR).orEmpty()
+        @Suppress("DEPRECATION")
+        vibrator = getSystemService(VIBRATOR_SERVICE) as? Vibrator
 
         buildUi()
         hideSystemBars()
@@ -301,16 +315,37 @@ class EmulatorActivity : Activity() {
     }
 
     private fun emulationLoop() {
-        // Load Slot-2 GBA cartridge on the background thread when booting DS Mode
-        val pendingCart = gbaCartPath
-        if (!standaloneGba && pendingCart.isNotEmpty()) {
-            gbaCartPath = ""
-            val err = synchronized(frameLock) {
-                if (nativeHandle != 0L) nativeInsertGbaCart(nativeHandle, pendingCart) else ""
+        if (!standaloneGba) {
+            // Configure Slot-2 peripheral (Empty=0, GBA=1, MemoryPak=2, RumblePak=3)
+            synchronized(frameLock) {
+                if (nativeHandle != 0L) {
+                    nativeSetSlot2Mode(nativeHandle, slot2Mode)
+                }
             }
-            if (err.isNotEmpty()) {
-                runOnUiThread {
-                    Toast.makeText(this, err, Toast.LENGTH_LONG).show()
+            if (slot2Mode == 1 && gbaCartPath.isNotEmpty()) {
+                val pendingCart = gbaCartPath
+                gbaCartPath = ""
+                val err = synchronized(frameLock) {
+                    if (nativeHandle != 0L) nativeInsertGbaCart(nativeHandle, pendingCart) else ""
+                }
+                if (err.isNotEmpty()) {
+                    runOnUiThread { Toast.makeText(this, err, Toast.LENGTH_LONG).show() }
+                }
+            }
+            if (slot1RomPath.isNotEmpty()) {
+                val pendingSlot1 = slot1RomPath
+                slot1RomPath = ""
+                val err = synchronized(frameLock) {
+                    if (nativeHandle != 0L) {
+                        if (slot1DirectBoot) {
+                            nativeBootSlot1(nativeHandle, pendingSlot1)
+                        } else {
+                            nativeInsertSlot1(nativeHandle, pendingSlot1)
+                        }
+                    } else ""
+                }
+                if (err.isNotEmpty()) {
+                    runOnUiThread { Toast.makeText(this, err, Toast.LENGTH_LONG).show() }
                 }
             }
         }
@@ -330,6 +365,7 @@ class EmulatorActivity : Activity() {
 
             var audioSamples = 0
             var isGba = standaloneGba
+            var rumbleNow = false
             val frameStartNs = if (showTelemetry) System.nanoTime() else 0L
             synchronized(frameLock) {
                 if (nativeHandle != 0L) {
@@ -340,6 +376,18 @@ class EmulatorActivity : Activity() {
                     nativeStepFrame(nativeHandle, pixels)
                     audioSamples = nativeDrainAudio(nativeHandle, audioBuf)
                     isGba = nativeIsGbaMode(nativeHandle)
+                    if (slot2Mode == 3 && !isGba) {
+                        rumbleNow = nativeIsRumbleActive(nativeHandle)
+                    }
+                }
+            }
+            if (slot2Mode == 3 && rumbleNow != lastRumbleActive) {
+                lastRumbleActive = rumbleNow
+                if (rumbleNow) {
+                    try {
+                        vibrator?.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE))
+                    } catch (_: Exception) {
+                    }
                 }
             }
             if (showTelemetry) {
@@ -1144,6 +1192,10 @@ class EmulatorActivity : Activity() {
         gbaBiosPath: String,
         gbaCartPath: String
     ): Long
+    private external fun nativeSetSlot2Mode(handle: Long, mode: Int)
+    private external fun nativeIsRumbleActive(handle: Long): Boolean
+    private external fun nativeInsertSlot1(handle: Long, romPath: String): String
+    private external fun nativeBootSlot1(handle: Long, romPath: String): String
     private external fun nativeInsertGbaCart(handle: Long, romPath: String): String
     private external fun nativeIsGbaMode(handle: Long): Boolean
     private external fun nativeLastError(): String
@@ -1157,6 +1209,10 @@ class EmulatorActivity : Activity() {
         const val EXTRA_DS_ZIP_PATH = "ds_zip_path"
         const val EXTRA_GBA_BIOS_PATH = "gba_bios_path"
         const val EXTRA_GBA_CART_PATH = "gba_cart_path"
+        const val EXTRA_SLOT1_ROM_PATH = "slot1_rom_path"
+        const val EXTRA_SLOT1_DIRECT_BOOT = "slot1_direct_boot"
+        const val EXTRA_SLOT2_MODE = "slot2_mode"
+        const val EXTRA_HYBRID_DIR = "hybrid_dir"
         const val EXTRA_STANDALONE_GBA = "standalone_gba"
         const val EXTRA_UTC_OFFSET_SECS = "utc_offset_secs"
         const val EXTRA_DISPLAY_FILTER = "display_filter"

@@ -7,29 +7,29 @@ in pure Rust.
 
 * **Startup & UI**: portrait-only Android app with adaptive launcher icon,
   Rust-rendered startup animation with synthesized stereo chime (tap to skip),
-  immersive fullscreen UI, modern dark-slate main screen, dedicated **Library**
-  screen (folder icon) and **Settings** screen, a charcoal Nintendo DS Lite
-  clamshell layout for **DS Mode**, and a Cobalt Blue Game Boy Advance SP
-  clamshell layout for **Game Boy Advance**, with multi-touch controls.
-* **BIOS import & extraction (in Settings)**: validates and extracts
-  user-provided `DS.zip` directly into `HybridEmu/` (no subfolder) in both app
-  storage and your selected phone `/HybridEmu/` folder, plus optional
-  `gba_bios.bin`.
-* **DS Mode**: pure-Rust ARM946E-S, ARM7TDMI, CP15 TCM, memory
-  and VRAM bank mapper, IPC, DMA, timers, hardware math, device-local-time RTC,
-  SPI (PMIC / firmware flash with writes / touchscreen calibration), 16-channel
-  SPU audio mixer with hardware sound capture (`AudioTrack` at 32,728 Hz stereo),
-  and dual 2D graphics engines boot into the real DS firmware menu.
-* **Game Boy Advance (GBA SP) & 64 MiB GBA Video**: boot straight into
-  `gba_bios.bin` from the **Game Boy Advance** section on the main screen (with
-  or without an inserted cartridge) inside a Cobalt Blue GBA SP shell, or launch
-  inserted GBA ROMs up to 64 MiB (including Matrix-mapped GBA Video cartridges)
-  through **Start GBA game.** inside DS Mode.
-* **Main screen, Library & Settings**: main screen houses **DS Mode** (**Boot
-  into BIOS**), **Game Boy Advance** (**Boot into BIOS**), and Slot-2
-  cartridge status, with header icons for **Library** (folder icon: DS ROM
-  import placeholder, Slot-2 GBA cartridge management, settings shortcut) and
-  **Settings** (BIOS files, storage folder, button skin, display filter).
+  immersive fullscreen UI, modern dark-slate main screen and **Settings**
+  screen, a charcoal Nintendo DS Lite clamshell layout for **DS Mode**, and a
+  Cobalt Blue Game Boy Advance SP clamshell layout for **Game Boy Advance**,
+  with multi-touch controls.
+* **BIOS setup (in Settings)**: select the `HybridEmu` folder containing
+  `bios7.bin`, `bios9.bin`, `firmware.bin`, and `gba_bios.bin`. Valid files are
+  detected and synced automatically — no zip importing required.
+* **DS Mode & Slot-1 DS Cartridge**: pure-Rust ARM946E-S, ARM7TDMI, CP15 TCM,
+  memory and VRAM bank mapper, IPC, DMA, timers, hardware math, RTC, SPI,
+  16-channel SPU audio mixer, dual 2D graphics engines, and a Slot-1 cartridge
+  controller with `EXMEMSTAT` mirroring and **KEY1 Blowfish** command
+  decryption (using the user's loaded `bios7.bin`) so inserted `.nds` ROMs
+  appear inside the real DS firmware menu, plus direct **Play** booting. SD
+  Card support is currently a placeholder (`core/src/nds/sdcard.rs`).
+* **Slot-2 Expansion Peripherals**: tap **Slot-2 Cartridge** on the main screen
+  to choose **Empty**, **GBA Game** (manual ROM insert, up to 64 MiB + Flash
+  1 Mbit / 64 KiB CRC32-keyed saves), **DS Memory Expansion Pak (8 MiB PSRAM)**,
+  or **DS Rumble Pak** (triggers Android vibration).
+* **Game Boy Advance (GBA SP)**: boot straight into `gba_bios.bin` from **Game
+  Boy Advance** on the main screen (with or without an inserted cartridge)
+  inside a Cobalt Blue GBA SP shell.
+* **Debug telemetry**: smoothed rolling FPS & frame-time (`ms`) pill appears
+  in debug builds only (`BuildConfig.DEBUG`) and is hidden in release builds.
 * **Deferred**: DS ROM importing/loading, full PictoChat wireless peer room
   joining, 3D rasterization, and local multiplayer.
 

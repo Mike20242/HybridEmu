@@ -5,11 +5,7 @@ use jni::objects::{JIntArray, JObject, JShortArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_TRUE};
 use jni::JNIEnv;
 
-use crate::bios::{
-    extract_ds_archive, load_ds_archive, load_ds_dir, validate_ds_archive, validate_gba_bios,
-    GBA_BIOS_SIZE,
-};
-use crate::nds_rom::{read_nds_rom_info, validate_nds_rom};
+use crate::bios::{load_ds_archive, load_ds_dir, GBA_BIOS_SIZE};
 use crate::splash::SplashAnim;
 use crate::system::HybridSystem;
 
@@ -19,113 +15,6 @@ fn set_last_error(msg: impl Into<String>) {
     if let Ok(mut guard) = LAST_ERROR.lock() {
         *guard = msg.into();
     }
-}
-
-fn validate_path(
-    mut env: JNIEnv,
-    path: JString,
-    validator: fn(&Path) -> Result<(), String>,
-) -> jstring {
-    let result = env
-        .get_string(&path)
-        .map(|value| PathBuf::from(value.to_string_lossy().into_owned()))
-        .map_err(|error| format!("Could not read file path: {error}"))
-        .and_then(|path| validator(&path));
-    let message = result.err().unwrap_or_default();
-
-    env.new_string(message)
-        .map(|value| value.into_raw())
-        .unwrap_or(std::ptr::null_mut())
-}
-
-fn extract_archive(
-    mut env: JNIEnv,
-    zip_path: JString,
-    out_dir: JString,
-    extractor: fn(&Path, &Path) -> Result<Vec<String>, String>,
-) -> jstring {
-    let res = (|| -> Result<(), String> {
-        let zp = env
-            .get_string(&zip_path)
-            .map(|v| PathBuf::from(v.to_string_lossy().into_owned()))
-            .map_err(|e| format!("Could not read zip path: {e}"))?;
-        let od = env
-            .get_string(&out_dir)
-            .map(|v| PathBuf::from(v.to_string_lossy().into_owned()))
-            .map_err(|e| format!("Could not read output dir: {e}"))?;
-        extractor(&zp, &od).map(|_| ())
-    })();
-    let message = res.err().unwrap_or_default();
-    env.new_string(message)
-        .map(|value| value.into_raw())
-        .unwrap_or(std::ptr::null_mut())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_hybridemu_SettingsActivity_validateDsZip(
-    env: JNIEnv,
-    _this: JObject,
-    path: JString,
-) -> jstring {
-    validate_path(env, path, validate_ds_archive)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_hybridemu_SettingsActivity_extractDsZip(
-    env: JNIEnv,
-    _this: JObject,
-    zip_path: JString,
-    out_dir: JString,
-) -> jstring {
-    extract_archive(env, zip_path, out_dir, extract_ds_archive)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_hybridemu_SettingsActivity_validateGbaBios(
-    env: JNIEnv,
-    _this: JObject,
-    path: JString,
-) -> jstring {
-    validate_path(env, path, validate_gba_bios)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_hybridemu_LibraryActivity_validateNdsRom(
-    env: JNIEnv,
-    _this: JObject,
-    path: JString,
-) -> jstring {
-    validate_path(env, path, validate_nds_rom)
-}
-
-/// Returns `"<title>\t<game_code>\t<has_icon:0|1>"` and fills `icon_out` (length >= 1024) with ARGB8888 pixels.
-#[no_mangle]
-pub extern "system" fn Java_com_hybridemu_LibraryActivity_readNdsRomMeta(
-    mut env: JNIEnv,
-    _this: JObject,
-    path: JString,
-    icon_out: JIntArray,
-) -> jstring {
-    let info = match env.get_string(&path) {
-        Ok(s) => read_nds_rom_info(Path::new(&s.to_string_lossy().into_owned())),
-        Err(_) => Err("Could not read path.".to_owned()),
-    };
-    let result = match info {
-        Ok(meta) => {
-            if meta.has_icon && meta.icon_argb.len() == 1024 {
-                let pixels_i32: Vec<i32> = meta.icon_argb.iter().map(|&p| p as i32).collect();
-                let _ = env.set_int_array_region(&icon_out, 0, &pixels_i32);
-            }
-            let safe_title = meta.title.replace('\t', " ");
-            let safe_code = meta.game_code.replace('\t', " ");
-            let flag = if meta.has_icon { "1" } else { "0" };
-            format!("{safe_title}\t{safe_code}\t{flag}")
-        }
-        Err(_) => String::new(),
-    };
-    env.new_string(result)
-        .map(|v| v.into_raw())
-        .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -162,8 +51,6 @@ pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeCreate(
         Ok(bios) => {
             set_last_error("");
             let mut sys = Box::new(HybridSystem::new(bios, gba_bios));
-            let r4_dir = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
-            sys.insert_slot1_r4_from_dir(r4_dir);
             sys.set_rtc_utc_offset_secs(utc_offset_secs as i64);
             Box::into_raw(sys) as jlong
         }
@@ -221,6 +108,97 @@ pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeCreateGba(
     set_last_error("");
     let sys = Box::new(HybridSystem::new_gba_with_save_dir(bios, rom, save_dir));
     Box::into_raw(sys) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeSetSlot2Mode(
+    _env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    mode: jint,
+) {
+    if handle == 0 {
+        return;
+    }
+    let sys = unsafe { &mut *(handle as *mut HybridSystem) };
+    sys.set_slot2_mode(crate::nds::slot2::Slot2Mode::from_i32(mode));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeIsRumbleActive(
+    _env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+) -> jboolean {
+    if handle == 0 {
+        return 0;
+    }
+    let sys = unsafe { &*(handle as *const HybridSystem) };
+    if sys.is_rumble_active() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeInsertSlot1(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    rom_path: JString,
+) -> jstring {
+    if handle == 0 {
+        return env
+            .new_string("Emulator is not running.")
+            .map(|v| v.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    }
+    let path_str = match env.get_string(&rom_path) {
+        Ok(v) => v.to_string_lossy().into_owned(),
+        Err(e) => {
+            return env
+                .new_string(format!("Could not read Slot-1 path: {e}"))
+                .map(|v| v.into_raw())
+                .unwrap_or(std::ptr::null_mut());
+        }
+    };
+    let sys = unsafe { &mut *(handle as *mut HybridSystem) };
+    let msg = sys
+        .insert_slot1_from_path(Path::new(&path_str))
+        .err()
+        .unwrap_or_default();
+    env.new_string(msg)
+        .map(|v| v.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeBootSlot1(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    rom_path: JString,
+) -> jstring {
+    if handle == 0 {
+        return env
+            .new_string("Emulator is not running.")
+            .map(|v| v.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    }
+    let path_str = match env.get_string(&rom_path) {
+        Ok(v) => v.to_string_lossy().into_owned(),
+        Err(e) => {
+            return env
+                .new_string(format!("Could not read Slot-1 path: {e}"))
+                .map(|v| v.into_raw())
+                .unwrap_or(std::ptr::null_mut());
+        }
+    };
+    let sys = unsafe { &mut *(handle as *mut HybridSystem) };
+    let msg = sys
+        .boot_slot1_from_path(Path::new(&path_str))
+        .err()
+        .unwrap_or_default();
+    env.new_string(msg)
+        .map(|v| v.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]

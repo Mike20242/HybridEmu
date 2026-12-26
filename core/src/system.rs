@@ -83,10 +83,41 @@ impl HybridSystem {
         }
     }
 
-    pub fn insert_slot1_r4_from_dir(&mut self, hybrid_emu_dir: &Path) {
+    pub fn set_slot2_mode(&mut self, mode: crate::nds::slot2::Slot2Mode) {
         if let ActiveCore::Nds(nds) = &mut self.core {
-            let card = crate::nds::slot1::Slot1Card::load_from_hybrid_dir(hybrid_emu_dir);
-            nds.insert_slot1_card(Some(card));
+            nds.set_slot2_mode(mode);
+        }
+    }
+
+    pub fn is_rumble_active(&self) -> bool {
+        if let ActiveCore::Nds(nds) = &self.core {
+            nds.is_rumble_active()
+        } else {
+            false
+        }
+    }
+
+    pub fn insert_slot1_from_path(&mut self, path: &Path) -> Result<(), String> {
+        let data = std::fs::read(path)
+            .map_err(|e| format!("Cannot read NDS ROM: {e}"))?;
+        if data.len() < 0x200 {
+            return Err("Selected file is too small to be an NDS ROM.".to_owned());
+        }
+        if let ActiveCore::Nds(nds) = &mut self.core {
+            nds.insert_slot1_card(Some(crate::nds::slot1::Slot1Card::from_rom(data)));
+            Ok(())
+        } else {
+            Err("Cannot insert DS cartridge while in GBA mode.".to_owned())
+        }
+    }
+
+    pub fn boot_slot1_from_path(&mut self, nds_path: &Path) -> Result<(), String> {
+        let data = std::fs::read(nds_path)
+            .map_err(|e| format!("Cannot read NDS ROM: {e}"))?;
+        if let ActiveCore::Nds(nds) = &mut self.core {
+            nds.boot_slot1_direct(data)
+        } else {
+            Err("Cannot launch DS ROM while in GBA mode.".to_owned())
         }
     }
 
@@ -109,10 +140,10 @@ impl HybridSystem {
         let switch_to_gba = match &mut self.core {
             ActiveCore::Nds(nds) => {
                 nds.run_frame();
-                if nds.bus.enter_gba_mode && nds.bus.gba_rom.is_some() {
+                if nds.bus.enter_gba_mode && nds.bus.slot2.gba_rom.is_some() {
                     // Honor DS Firmware user settings (+0x64 bit 1: 0 = top, 1 = bottom).
                     let gba_on_top = nds.bus.spi.gba_on_top();
-                    nds.bus.gba_rom.take().map(|rom| (rom, gba_on_top))
+                    nds.bus.slot2.gba_rom.take().map(|rom| (rom, gba_on_top))
                 } else {
                     None
                 }

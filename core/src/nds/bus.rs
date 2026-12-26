@@ -6,7 +6,9 @@ use crate::nds::gpu3d::Gpu3d;
 use crate::nds::ipc::Ipc;
 use crate::nds::math::MathUnit;
 use crate::nds::rtc::Rtc;
+use crate::nds::sdcard::SdCard;
 use crate::nds::slot1::Slot1Card;
+use crate::nds::slot2::Slot2Device;
 use crate::nds::spi::Spi;
 use crate::nds::spu::Spu;
 use crate::nds::timers::Timers;
@@ -88,10 +90,12 @@ pub struct Bus {
     pub rom_words_left: u32,
 
     pub wifi: Wifi,
-    /// Inserted Slot-1 DS cartridge (pre-populated with the virtual R4 card).
+    /// Optional inserted Slot-1 DS cartridge.
     pub slot1: Option<Slot1Card>,
-    /// Optional inserted Slot-2 GBA cartridge ROM (up to 64 MiB).
-    pub gba_rom: Option<Vec<u8>>,
+    /// Placeholder SD Card state.
+    pub sd: Option<SdCard>,
+    /// Slot-2 peripheral device (Empty, GBA Game, Memory Pak, Rumble Pak).
+    pub slot2: Slot2Device,
     /// Set to `true` when ARM7 writes `0x40` to `HALTCNT` (switch hardware into GBA mode).
     pub enter_gba_mode: bool,
 
@@ -155,8 +159,9 @@ impl Bus {
             romctrl: 0,
             rom_words_left: 0,
             wifi: Wifi::default(),
-            slot1: Some(Slot1Card::new_r4(None)),
-            gba_rom: None,
+            slot1: None,
+            sd: None,
+            slot2: Slot2Device::default(),
             enter_gba_mode: false,
             cp15: Cp15::default(),
             timers9: Timers::default(),
@@ -751,6 +756,7 @@ impl Bus {
             0x02 => self.main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)] = val,
             0x03 => self.write_swram9(addr, val),
             0x04 => self.io_write8_9(addr - 0x0400_0000, val),
+            0x08..=0x09 => self.slot2.write8(addr, val),
             // NDS ignores 8-bit writes to Palette, VRAM, and OAM on ARM9
             _ => {}
         }
@@ -806,6 +812,7 @@ impl Bus {
                 self.oam[o] = b[0];
                 self.oam[o + 1] = b[1];
             }
+            0x08..=0x09 => self.slot2.write16(a, val),
             _ => {}
         }
     }
@@ -980,6 +987,7 @@ impl Bus {
             }
             0x04 => self.io_write8_7(addr - 0x0400_0000, val),
             0x06 => self.vram_write8_mapped(5, addr, val),
+            0x08..=0x09 => self.slot2.write8(addr, val),
             _ => {}
         }
     }
@@ -1006,6 +1014,7 @@ impl Bus {
             }
             0x04 => self.io_write16_7(a - 0x0400_0000, val),
             0x06 => self.vram_write16(5, a, val),
+            0x08..=0x09 => self.slot2.write16(a, val),
             _ => {}
         }
     }
@@ -1160,8 +1169,9 @@ impl Bus {
                 self.write_card_cmd_byte(i + 1, (val >> 8) as u8);
             }
             0x204 => {
+                // Mirror Slot-1 (bit 11), Slot-2 (bit 7), and priority (bit 15) bits to ARM7 EXMEMSTAT!
                 self.exmem_cnt = (self.exmem_cnt & !0x88FF) | (val & 0x88FF);
-                self.exmem_stat = (self.exmem_stat & !0x00FF) | (val & 0x00FF);
+                self.exmem_stat = (self.exmem_stat & !0x88FF) | (val & 0x88FF);
             }
             0x208 => self.ime9 = val as u32 & 1,
             0x210 => self.ie9 = (self.ie9 & 0xFFFF_0000) | val as u32,
@@ -1222,6 +1232,7 @@ impl Bus {
             0x1A4 => self.write_romctrl(val, true),
             0x1A8 => self.write_card_cmd_word(0, val),
             0x1AC => self.write_card_cmd_word(4, val),
+            0x10_0010 => self.write_gamecard_data(val, true),
             0x208 => self.ime9 = val & 1,
             0x210 => self.ie9 = val,
             0x214 => self.if9 &= !val,
@@ -1479,6 +1490,7 @@ impl Bus {
             0x1A4 => self.write_romctrl(val, false),
             0x1A8 => self.write_card_cmd_word(0, val),
             0x1AC => self.write_card_cmd_word(4, val),
+            0x10_0010 => self.write_gamecard_data(val, false),
             0x208 => self.ime7 = val & 1,
             0x210 => self.ie7 = val,
             0x214 => self.if7 &= !val,
@@ -1538,7 +1550,8 @@ impl Bus {
         let words = match block_size {
             0 => 0,
             7 => 1,
-            n => (0x100u32 << (n - 1)) / 4,
+            // GBATEK ROMCTRL bits 24-26: 1=0x200, 2=0x400, ..., 6=0x4000 bytes.
+            n => (0x100u32 << n) / 4,
         };
         if let Some(card) = &mut self.slot1 {
             card.start_command();
@@ -1559,18 +1572,24 @@ impl Bus {
             self.rom_words_left = words;
             self.romctrl = val | (1 << 23) | (1 << 31);
             // Trigger any DMA channel armed for DS Slot-1 Game Card transfers.
+            // Retail DS firmware arms DMA with repeat=1 and len=1 word per DRQ, so loop
+            // until the entire ROMCTRL block finishes or the DMA channel disables itself.
             if is_arm9 {
                 let dma = self.dma9.trigger_mode(5);
                 for ch in 0..4 {
-                    if dma[ch] && self.rom_words_left > 0 {
-                        self.run_dma9(ch);
+                    if dma[ch] {
+                        while self.rom_words_left > 0 && (self.dma9.ch[ch].cnt & (1 << 31)) != 0 {
+                            self.run_dma9(ch);
+                        }
                     }
                 }
             } else {
                 let dma = self.dma7.trigger_mode(2);
                 for ch in 0..4 {
-                    if dma[ch] && self.rom_words_left > 0 {
-                        self.run_dma7(ch);
+                    if dma[ch] {
+                        while self.rom_words_left > 0 && (self.dma7.ch[ch].cnt & (1 << 31)) != 0 {
+                            self.run_dma7(ch);
+                        }
                     }
                 }
             }
@@ -1599,6 +1618,24 @@ impl Bus {
             }
         }
         word
+    }
+
+    fn write_gamecard_data(&mut self, _word: u32, is_arm9: bool) {
+        if self.rom_words_left > 0 {
+            self.rom_words_left -= 1;
+            if self.rom_words_left == 0 {
+                self.romctrl &= !((1 << 23) | (1 << 31));
+                if (self.auxspicnt & (1 << 14)) != 0 {
+                    if is_arm9 {
+                        self.if9 |= 1 << 19;
+                        self.halt9 = false;
+                    } else {
+                        self.if7 |= 1 << 19;
+                        self.halt7 = false;
+                    }
+                }
+            }
+        }
     }
 
     // --- DMA Execution ---
@@ -1750,30 +1787,12 @@ impl Bus {
 
     #[inline(always)]
     fn read_gba_slot8(&self, addr: u32) -> u8 {
-        if let Some(rom) = &self.gba_rom {
-            let off = (addr & 0x01FF_FFFF) as usize;
-            if off < rom.len() {
-                rom[off]
-            } else {
-                0xFF
-            }
-        } else {
-            0xFF
-        }
+        self.slot2.read8(addr)
     }
 
     #[inline(always)]
     fn read_gba_slot16(&self, addr: u32) -> u16 {
-        if let Some(rom) = &self.gba_rom {
-            let off = (addr & 0x01FF_FFFE) as usize;
-            if off + 1 < rom.len() {
-                u16::from_le_bytes([rom[off], rom[off + 1]])
-            } else {
-                ((addr >> 1) & 0xFFFF) as u16
-            }
-        } else {
-            0xFFFF
-        }
+        self.slot2.read16(addr)
     }
 
     #[inline(always)]

@@ -7,7 +7,9 @@ pub mod gpu3d;
 pub mod ipc;
 pub mod math;
 pub mod rtc;
+pub mod sdcard;
 pub mod slot1;
+pub mod slot2;
 pub mod spi;
 pub mod spu;
 pub mod timers;
@@ -54,11 +56,112 @@ impl Nds {
     }
 
     pub fn insert_gba_cart(&mut self, rom: Option<Vec<u8>>) {
-        self.bus.gba_rom = rom;
+        self.bus.slot2.insert_gba(rom);
     }
 
-    pub fn insert_slot1_card(&mut self, card: Option<slot1::Slot1Card>) {
+    pub fn set_slot2_mode(&mut self, mode: slot2::Slot2Mode) {
+        self.bus.slot2.set_mode(mode);
+    }
+
+    pub fn is_rumble_active(&self) -> bool {
+        self.bus.slot2.rumble_active
+    }
+
+    pub fn insert_slot1_card(&mut self, mut card: Option<slot1::Slot1Card>) {
+        if let Some(c) = &mut card {
+            c.init_key1(&self.bus.bios7);
+        }
         self.bus.slot1 = card;
+    }
+
+    /// Directly boots an inserted Slot-1 `.nds` ROM (bypassing the DS firmware menu).
+    pub fn boot_slot1_direct(&mut self, rom: Vec<u8>) -> Result<(), String> {
+        if rom.len() < 0x200 {
+            return Err("Selected NDS ROM is too small.".to_owned());
+        }
+        let arm9_off = u32::from_le_bytes([rom[0x20], rom[0x21], rom[0x22], rom[0x23]]) as usize;
+        let arm9_entry = u32::from_le_bytes([rom[0x24], rom[0x25], rom[0x26], rom[0x27]]);
+        let arm9_ram = u32::from_le_bytes([rom[0x28], rom[0x29], rom[0x2A], rom[0x2B]]);
+        let arm9_size = u32::from_le_bytes([rom[0x2C], rom[0x2D], rom[0x2E], rom[0x2F]]) as usize;
+        let arm7_off = u32::from_le_bytes([rom[0x30], rom[0x31], rom[0x32], rom[0x33]]) as usize;
+        let arm7_entry = u32::from_le_bytes([rom[0x34], rom[0x35], rom[0x36], rom[0x37]]);
+        let arm7_ram = u32::from_le_bytes([rom[0x38], rom[0x39], rom[0x3A], rom[0x3B]]);
+        let arm7_size = u32::from_le_bytes([rom[0x3C], rom[0x3D], rom[0x3E], rom[0x3F]]) as usize;
+
+        if arm9_off + arm9_size > rom.len() || arm7_off + arm7_size > rom.len() {
+            return Err("NDS ROM ARM9/ARM7 boot segments exceed file size.".to_owned());
+        }
+
+        // Copy NDS header to standard Main RAM address 0x027FFE00 (needed by NitroFS / libnds).
+        for i in 0..0x170u32 {
+            self.bus.write8_9(0x027F_FE00 + i, rom[i as usize]);
+        }
+        // Standard firmware/boot metadata in Main RAM
+        let chip_id = slot1::chip_id_for_rom_len(rom.len());
+        self.bus.write32_9(0x027F_F800, chip_id);
+        self.bus.write32_9(0x027F_F804, chip_id);
+        self.bus.write32_9(0x027F_FC00, chip_id);
+        self.bus.write32_9(0x027F_FC04, chip_id);
+        self.bus.write16_9(0x027F_FFC4, 1); // boot indicator = Slot-1 card
+
+        // Copy firmware user settings (+0x3FE00 or +0x1FE00) to 0x027FFC80
+        let fw_len = self.bus.spi.firmware.len();
+        if fw_len >= 0x100 {
+            let base = if fw_len >= 0x40000 { 0x3FE00 } else { 0x1FE00 };
+            if base + 0x70 <= fw_len {
+                let mut settings = [0u8; 0x70];
+                settings.copy_from_slice(&self.bus.spi.firmware[base..base + 0x70]);
+                for (i, b) in settings.into_iter().enumerate() {
+                    self.bus.write8_9(0x027F_FC80 + i as u32, b);
+                }
+            }
+        }
+
+        // Load ARM9 and ARM7 binaries directly into target RAM
+        for i in 0..arm9_size {
+            self.bus.write8_9(arm9_ram.wrapping_add(i as u32), rom[arm9_off + i]);
+        }
+        for i in 0..arm7_size {
+            self.bus.write8_7(arm7_ram.wrapping_add(i as u32), rom[arm7_off + i]);
+        }
+
+        // Mount ROM in Slot-1 (in KEY2 ready mode for direct boot) so 0xB7 reads work seamlessly
+        let mut card = slot1::Slot1Card::from_rom(rom);
+        card.init_key1(&self.bus.bios7);
+        card.mode = slot1::CardMode::Key2;
+        self.bus.slot1 = Some(card);
+        self.bus.sd = Some(sdcard::SdCard::placeholder());
+        self.bus.postflg9 = 1;
+        self.bus.postflg7 = 1;
+        self.bus.powcnt1 = 0x820F;
+        self.bus.powcnt2 = 0x0003;
+        self.bus.wram_cnt = 0x03;
+        self.bus.exmem_cnt = 0x0000;
+        self.bus.exmem_stat = 0x0000;
+        self.bus.cp15.itcm_enable = true;
+        self.bus.cp15.itcm_size = 0x0200_0000;
+        self.bus.cp15.dtcm_enable = true;
+        self.bus.cp15.dtcm_base = 0x027C_0000;
+        self.bus.cp15.dtcm_size = 0x4000;
+
+        self.arm9.regs.cpsr = 0xDF;
+        self.arm9.regs.r = [0; 16];
+        self.arm9.regs.r[12] = arm9_entry;
+        self.arm9.regs.r[13] = 0x0300_2F7C;
+        self.arm9.regs.r[14] = arm9_entry;
+        self.arm9.regs.r[15] = arm9_entry;
+        self.arm9.regs.r_irq[0] = 0x0300_3F80;
+        self.arm9.regs.r_svc[0] = 0x0300_3FC0;
+
+        self.arm7.regs.cpsr = 0xDF;
+        self.arm7.regs.r = [0; 16];
+        self.arm7.regs.r[12] = arm7_entry;
+        self.arm7.regs.r[13] = 0x0380_FD80;
+        self.arm7.regs.r[14] = arm7_entry;
+        self.arm7.regs.r[15] = arm7_entry;
+        self.arm7.regs.r_irq[0] = 0x0380_FF80;
+        self.arm7.regs.r_svc[0] = 0x0380_FFC0;
+        Ok(())
     }
 
     pub fn drain_audio(&mut self, dst: &mut [i16]) -> usize {
