@@ -19,7 +19,13 @@ pub trait MemoryBus {
     fn is_halted(&mut self, is_arm9: bool) -> bool;
     fn cp15_read(&self, cn: u32, cm: u32, cp: u32) -> u32;
     fn cp15_write(&mut self, cn: u32, cm: u32, cp: u32, val: u32);
-    fn state_gen(&self) -> u64 {
+    fn io_gen(&self) -> u64 {
+        0
+    }
+    fn ram_gen(&self) -> u64 {
+        0
+    }
+    fn mem_read_seq(&self, _is_arm9: bool) -> u64 {
         0
     }
 }
@@ -158,8 +164,22 @@ impl MemoryBus for Bus {
     }
 
     #[inline(always)]
-    fn state_gen(&self) -> u64 {
-        self.state_gen
+    fn io_gen(&self) -> u64 {
+        self.io_gen
+    }
+
+    #[inline(always)]
+    fn ram_gen(&self) -> u64 {
+        self.ram_gen
+    }
+
+    #[inline(always)]
+    fn mem_read_seq(&self, is_arm9: bool) -> u64 {
+        if is_arm9 {
+            self.mem_read_seq9
+        } else {
+            self.mem_read_seq7
+        }
     }
 }
 
@@ -167,11 +187,15 @@ pub struct Cpu {
     pub regs: CpuRegs,
     pub is_arm9: bool,
     pub idle_sleeping: bool,
-    idle_sleep_gen: u64,
+    idle_sleep_io_gen: u64,
+    idle_sleep_ram_gen: u64,
+    idle_wake_on_ram: bool,
     idle_target_pc: u32,
     idle_regs: [u32; 16],
     idle_cpsr: u32,
-    idle_gen: u64,
+    idle_io_gen: u64,
+    idle_ram_gen: u64,
+    idle_mem_read_seq: u64,
     idle_valid: bool,
 }
 
@@ -182,11 +206,15 @@ impl Cpu {
             regs: CpuRegs::new(entry),
             is_arm9,
             idle_sleeping: false,
-            idle_sleep_gen: 0,
+            idle_sleep_io_gen: 0,
+            idle_sleep_ram_gen: 0,
+            idle_wake_on_ram: false,
             idle_target_pc: 0,
             idle_regs: [0; 16],
             idle_cpsr: 0,
-            idle_gen: 0,
+            idle_io_gen: 0,
+            idle_ram_gen: 0,
+            idle_mem_read_seq: 0,
             idle_valid: false,
         }
     }
@@ -202,7 +230,10 @@ impl Cpu {
         if !self.idle_sleeping {
             return false;
         }
-        if bus.state_gen() != self.idle_sleep_gen || bus.irq_state(self.is_arm9).0 {
+        let changed = bus.io_gen() != self.idle_sleep_io_gen
+            || (self.idle_wake_on_ram && bus.ram_gen() != self.idle_sleep_ram_gen)
+            || bus.irq_state(self.is_arm9).0;
+        if changed {
             self.idle_sleeping = false;
             self.idle_valid = false;
             return false;
@@ -255,6 +286,7 @@ impl Cpu {
         bus.vec_base(self.is_arm9)
     }
 
+    #[inline(always)]
     pub fn check_irq<B: MemoryBus>(&mut self, bus: &mut B) -> bool {
         let (pending, ime_on) = bus.irq_state(self.is_arm9);
         if pending && ime_on && (self.regs.cpsr & FLAG_I) == 0 {
@@ -273,30 +305,38 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn record_backward_branch<B: MemoryBus>(&mut self, bus: &B, from_pc: u32) {
+    pub(crate) fn record_backward_branch<B: MemoryBus>(&mut self, bus: &B, from_pc: u32) {
         let new_pc = self.regs.r[15];
-        if new_pc <= from_pc && from_pc.wrapping_sub(new_pc) <= 0x200 {
-            let gen = bus.state_gen();
+        if new_pc <= from_pc && from_pc.wrapping_sub(new_pc) <= 0x2000 {
+            let io_gen = bus.io_gen();
+            let ram_gen = bus.ram_gen();
+            let mem_read_seq = bus.mem_read_seq(self.is_arm9);
             if self.idle_valid
                 && new_pc == self.idle_target_pc
                 && self.regs.cpsr == self.idle_cpsr
                 && self.regs.r == self.idle_regs
-                && gen == self.idle_gen
+                && io_gen == self.idle_io_gen
+                && ram_gen == self.idle_ram_gen
             {
                 self.idle_sleeping = true;
-                self.idle_sleep_gen = gen;
+                self.idle_sleep_io_gen = io_gen;
+                self.idle_sleep_ram_gen = ram_gen;
+                self.idle_wake_on_ram = mem_read_seq != self.idle_mem_read_seq;
                 self.idle_valid = false;
             } else {
                 self.idle_target_pc = new_pc;
                 self.idle_regs = self.regs.r;
                 self.idle_cpsr = self.regs.cpsr;
-                self.idle_gen = gen;
+                self.idle_io_gen = io_gen;
+                self.idle_ram_gen = ram_gen;
+                self.idle_mem_read_seq = mem_read_seq;
                 self.idle_valid = true;
             }
         }
     }
 
     /// Executes one instruction and returns elapsed cycles (CPU clock domain).
+    #[inline(always)]
     pub fn step<B: MemoryBus>(&mut self, bus: &mut B) -> u32 {
         if bus.is_halted(self.is_arm9) || self.is_idle_sleeping(bus) {
             return 8;
@@ -382,7 +422,10 @@ mod tests {
             0
         }
         fn cp15_write(&mut self, _cn: u32, _cm: u32, _cp: u32, _val: u32) {}
-        fn state_gen(&self) -> u64 {
+        fn io_gen(&self) -> u64 {
+            self.gen
+        }
+        fn ram_gen(&self) -> u64 {
             self.gen
         }
     }

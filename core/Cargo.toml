@@ -10,3 +10,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 jni = { version = "0.21", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

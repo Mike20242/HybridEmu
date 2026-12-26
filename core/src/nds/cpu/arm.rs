@@ -126,204 +126,202 @@ fn sbc_with_flags(cpu: &mut Cpu, a: u32, b: u32) -> u32 {
 }
 
 /// Returns `true` if instruction modified `PC` explicitly (caller must not advance PC).
+#[inline(always)]
 pub fn exec<B: MemoryBus>(cpu: &mut Cpu, bus: &mut B, op: u32) -> bool {
     let cond = op >> 28;
-    if cond == 0xF {
-        // ARMv5 unconditional instructions
-        if cpu.is_arm9 && (op & 0x0E00_0000) == 0x0A00_0000 {
-            // BLX imm
-            let h = (op >> 24) & 1;
+    if cond != 0xE {
+        if cond == 0xF {
+            // ARMv5 unconditional instructions
+            if cpu.is_arm9 && (op & 0x0E00_0000) == 0x0A00_0000 {
+                // BLX imm
+                let h = (op >> 24) & 1;
+                let off = (((op & 0x00FF_FFFF) << 8) as i32) >> 6;
+                let pc = cpu.regs.r[15];
+                cpu.regs.r[14] = pc.wrapping_sub(4);
+                cpu.regs.cpsr |= FLAG_T;
+                cpu.regs.r[15] = pc.wrapping_add(off as u32).wrapping_add(h << 1) & !1;
+                return true;
+            }
+            // PLD / unallocated unconditional
+            return false;
+        }
+        if !cpu.regs.check_cond(cond) {
+            return false;
+        }
+    }
+
+    match (op >> 25) & 7 {
+        // Data processing immediate (most common alongside reg/ldr)
+        0b001 => {
+            if (op & 0x0FB0_F000) == 0x0320_F000 {
+                let imm = op & 0xFF;
+                let rot = ((op >> 8) & 0xF) * 2;
+                exec_msr(cpu, op, imm.rotate_right(rot));
+                false
+            } else {
+                exec_data_proc(cpu, op)
+            }
+        }
+        // Data processing register / multiply / halfword / misc
+        0b000 => {
+            let bits_7_4 = op & 0xF0;
+            if bits_7_4 == 0x90 {
+                if (op & 0x0FB0_0FF0) == 0x0100_0090 {
+                    exec_swp(cpu, bus, op)
+                } else {
+                    exec_mul(cpu, op)
+                }
+            } else if bits_7_4 == 0xB0 || bits_7_4 == 0xD0 || bits_7_4 == 0xF0 {
+                exec_halfword_doubleword(cpu, bus, op)
+            } else if (op & 0x0F90_0000) == 0x0100_0000 {
+                exec_misc(cpu, op)
+            } else {
+                exec_data_proc(cpu, op)
+            }
+        }
+        // Single Data Transfer (LDR / STR)
+        0b010 | 0b011 => exec_ldr_str(cpu, bus, op),
+        // Branch / Branch with Link
+        0b101 => {
+            let link = (op & (1 << 24)) != 0;
             let off = (((op & 0x00FF_FFFF) << 8) as i32) >> 6;
             let pc = cpu.regs.r[15];
-            cpu.regs.r[14] = pc.wrapping_sub(4);
-            cpu.regs.cpsr |= FLAG_T;
-            cpu.regs.r[15] = pc.wrapping_add(off as u32).wrapping_add(h << 1) & !1;
-            return true;
+            if link {
+                cpu.regs.r[14] = pc.wrapping_sub(4);
+            }
+            cpu.regs.r[15] = pc.wrapping_add(off as u32) & !3;
+            true
         }
-        // PLD / unallocated unconditional
-        return false;
-    }
-
-    if !cpu.regs.check_cond(cond) {
-        return false;
-    }
-
-    // Branch / Branch with Link (101)
-    if (op & 0x0E00_0000) == 0x0A00_0000 {
-        let link = (op & (1 << 24)) != 0;
-        let off = (((op & 0x00FF_FFFF) << 8) as i32) >> 6;
-        let pc = cpu.regs.r[15];
-        if link {
-            cpu.regs.r[14] = pc.wrapping_sub(4);
-        }
-        cpu.regs.r[15] = pc.wrapping_add(off as u32) & !3;
-        return true;
-    }
-
-    // Software Interrupt (1111)
-    if (op & 0x0F00_0000) == 0x0F00_0000 {
-        let vec = cpu.vec_base(bus) + 0x08;
-        cpu.regs.exception(vec, MODE_SVC, 4);
-        return true;
-    }
-
-    // Coprocessor data transfer / register transfer (1110)
-    if (op & 0x0F00_0000) == 0x0E00_0000 {
-        if (op & 0x10) != 0 {
-            let cp_num = (op >> 8) & 0xF;
-            if cpu.is_arm9 && cp_num == 15 {
-                let is_mrc = (op & (1 << 20)) != 0;
-                let rd = ((op >> 12) & 0xF) as usize;
-                let cn = (op >> 16) & 0xF;
-                let cm = op & 0xF;
-                let cp = (op >> 5) & 7;
-                if is_mrc {
-                    let val = bus.cp15_read(cn, cm, cp);
-                    if rd == 15 {
-                        cpu.regs.cpsr = (cpu.regs.cpsr & 0x0FFF_FFFF) | (val & 0xF000_0000);
-                    } else {
-                        cpu.regs.r[rd] = val;
+        // Block Data Transfer (LDM / STM)
+        0b100 => exec_ldm_stm(cpu, bus, op),
+        // SWI / Coprocessor
+        0b111 => {
+            if (op & (1 << 24)) != 0 {
+                let vec = cpu.vec_base(bus) + 0x08;
+                cpu.regs.exception(vec, MODE_SVC, 4);
+                true
+            } else {
+                if (op & 0x10) != 0 {
+                    let cp_num = (op >> 8) & 0xF;
+                    if cpu.is_arm9 && cp_num == 15 {
+                        let is_mrc = (op & (1 << 20)) != 0;
+                        let rd = ((op >> 12) & 0xF) as usize;
+                        let cn = (op >> 16) & 0xF;
+                        let cm = op & 0xF;
+                        let cp = (op >> 5) & 7;
+                        if is_mrc {
+                            let val = bus.cp15_read(cn, cm, cp);
+                            if rd == 15 {
+                                cpu.regs.cpsr = (cpu.regs.cpsr & 0x0FFF_FFFF) | (val & 0xF000_0000);
+                            } else {
+                                cpu.regs.r[rd] = val;
+                            }
+                        } else {
+                            let val = cpu.regs.r[rd];
+                            bus.cp15_write(cn, cm, cp, val);
+                        }
                     }
-                } else {
-                    let val = cpu.regs.r[rd];
-                    bus.cp15_write(cn, cm, cp, val);
                 }
+                false
             }
         }
+        // Undefined fallback
+        _ => {
+            let vec = cpu.vec_base(bus) + 0x04;
+            cpu.regs.exception(vec, MODE_UND, 4);
+            true
+        }
+    }
+}
+
+#[inline(never)]
+fn exec_misc(cpu: &mut Cpu, op: u32) -> bool {
+    // BX / BLX Rm
+    if (op & 0x0FFF_FFF0) == 0x012F_FF10 {
+        let rm = (op & 0xF) as usize;
+        let addr = cpu.regs.r[rm];
+        if (addr & 1) != 0 {
+            cpu.regs.cpsr |= FLAG_T;
+            cpu.regs.r[15] = addr & !1;
+        } else {
+            cpu.regs.cpsr &= !FLAG_T;
+            cpu.regs.r[15] = addr & !3;
+        }
+        return true;
+    }
+    if cpu.is_arm9 && (op & 0x0FFF_FFF0) == 0x012F_FF30 {
+        // BLX Rm
+        let rm = (op & 0xF) as usize;
+        let addr = cpu.regs.r[rm];
+        cpu.regs.r[14] = cpu.regs.r[15].wrapping_sub(4);
+        if (addr & 1) != 0 {
+            cpu.regs.cpsr |= FLAG_T;
+            cpu.regs.r[15] = addr & !1;
+        } else {
+            cpu.regs.cpsr &= !FLAG_T;
+            cpu.regs.r[15] = addr & !3;
+        }
+        return true;
+    }
+    // CLZ
+    if cpu.is_arm9 && (op & 0x0FFF_0FF0) == 0x016F_0F10 {
+        let rd = ((op >> 12) & 0xF) as usize;
+        let rm = (op & 0xF) as usize;
+        cpu.regs.r[rd] = cpu.regs.r[rm].leading_zeros();
         return false;
     }
-
-    // Block Data Transfer (LDM / STM: 100)
-    if (op & 0x0E00_0000) == 0x0800_0000 {
-        return exec_ldm_stm(cpu, bus, op);
-    }
-
-    // Single Data Transfer (LDR / STR: 01)
-    if (op & 0x0C00_0000) == 0x0400_0000 {
-        return exec_ldr_str(cpu, bus, op);
-    }
-
-    // Data processing / misc / multiply / halfword
-    let i_bit = (op & (1 << 25)) != 0;
-    let bits_7_4 = op & 0xF0;
-
-    if !i_bit && (bits_7_4 == 0x90) {
-        if (op & 0x0FB0_0FF0) == 0x0100_0090 {
-            return exec_swp(cpu, bus, op);
-        }
-        return exec_mul(cpu, op);
-    }
-
-    if !i_bit && (bits_7_4 == 0xB0 || bits_7_4 == 0xD0 || bits_7_4 == 0xF0) && (op & 0x0E00_0000) == 0 {
-        return exec_halfword_doubleword(cpu, bus, op);
-    }
-
-    // Misc instructions inside Data Processing space (tst/teq/cmp/cmn with S=0)
-    if !i_bit && (op & 0x0F90_0000) == 0x0100_0000 {
-        // BX / BLX Rm
-        if (op & 0x0FFF_FFF0) == 0x012F_FF10 {
-            let rm = (op & 0xF) as usize;
-            let addr = cpu.regs.r[rm];
-            if (addr & 1) != 0 {
-                cpu.regs.cpsr |= FLAG_T;
-                cpu.regs.r[15] = addr & !1;
-            } else {
-                cpu.regs.cpsr &= !FLAG_T;
-                cpu.regs.r[15] = addr & !3;
+    // QADD / QSUB / QDADD / QDSUB
+    if cpu.is_arm9 && (op & 0x0F90_0FF0) == 0x0100_0050 {
+        let sub_op = (op >> 21) & 3;
+        let rn = ((op >> 16) & 0xF) as usize;
+        let rd = ((op >> 12) & 0xF) as usize;
+        let rm = (op & 0xF) as usize;
+        let a = cpu.regs.r[rm] as i32;
+        let b = cpu.regs.r[rn] as i32;
+        let (res, q) = match sub_op {
+            0 => sat_add(a, b),
+            1 => sat_sub(a, b),
+            2 => {
+                let (b2, q1) = sat_add(b, b);
+                let (r, q2) = sat_add(a, b2);
+                (r, q1 || q2)
             }
-            return true;
-        }
-        if cpu.is_arm9 && (op & 0x0FFF_FFF0) == 0x012F_FF30 {
-            // BLX Rm
-            let rm = (op & 0xF) as usize;
-            let addr = cpu.regs.r[rm];
-            cpu.regs.r[14] = cpu.regs.r[15].wrapping_sub(4);
-            if (addr & 1) != 0 {
-                cpu.regs.cpsr |= FLAG_T;
-                cpu.regs.r[15] = addr & !1;
-            } else {
-                cpu.regs.cpsr &= !FLAG_T;
-                cpu.regs.r[15] = addr & !3;
+            _ => {
+                let (b2, q1) = sat_add(b, b);
+                let (r, q2) = sat_sub(a, b2);
+                (r, q1 || q2)
             }
-            return true;
-        }
-        // CLZ
-        if cpu.is_arm9 && (op & 0x0FFF_0FF0) == 0x016F_0F10 {
-            let rd = ((op >> 12) & 0xF) as usize;
-            let rm = (op & 0xF) as usize;
-            cpu.regs.r[rd] = cpu.regs.r[rm].leading_zeros();
-            return false;
-        }
-        // QADD / QSUB / QDADD / QDSUB
-        if cpu.is_arm9 && (op & 0x0F90_0FF0) == 0x0100_0050 {
-            let sub_op = (op >> 21) & 3;
-            let rn = ((op >> 16) & 0xF) as usize;
-            let rd = ((op >> 12) & 0xF) as usize;
-            let rm = (op & 0xF) as usize;
-            let a = cpu.regs.r[rm] as i32;
-            let b = cpu.regs.r[rn] as i32;
-            let (res, q) = match sub_op {
-                0 => sat_add(a, b),
-                1 => sat_sub(a, b),
-                2 => {
-                    let (b2, q1) = sat_add(b, b);
-                    let (r, q2) = sat_add(a, b2);
-                    (r, q1 || q2)
-                }
-                _ => {
-                    let (b2, q1) = sat_add(b, b);
-                    let (r, q2) = sat_sub(a, b2);
-                    (r, q1 || q2)
-                }
-            };
-            cpu.regs.r[rd] = res as u32;
-            cpu.regs.set_q(q);
-            return false;
-        }
-        // DSP halfword multiplies (SMLAxy, SMLAWy, SMULWy, SMLALxy, SMULxy)
-        if cpu.is_arm9 && (op & 0x0F90_0090) == 0x0100_0080 {
-            return exec_dsp_mul(cpu, op);
-        }
-        // BKPT
-        if cpu.is_arm9 && (op & 0x0FF0_00F0) == 0x0120_0070 {
-            return false;
-        }
-        // MRS
-        if (op & 0x0FBF_0FFF) == 0x010F_0000 {
-            let rd = ((op >> 12) & 0xF) as usize;
-            let use_spsr = (op & (1 << 22)) != 0;
-            cpu.regs.r[rd] = if use_spsr && cpu.regs.has_spsr() {
-                cpu.regs.spsr
-            } else {
-                cpu.regs.cpsr
-            };
-            return false;
-        }
-        // MSR register
-        if (op & 0x0FB0_FFF0) == 0x0120_F000 {
-            let rm = (op & 0xF) as usize;
-            exec_msr(cpu, op, cpu.regs.r[rm]);
-            return false;
-        }
-    }
-
-    // MSR immediate
-    if i_bit && (op & 0x0FB0_F000) == 0x0320_F000 {
-        let imm = op & 0xFF;
-        let rot = ((op >> 8) & 0xF) * 2;
-        exec_msr(cpu, op, imm.rotate_right(rot));
+        };
+        cpu.regs.r[rd] = res as u32;
+        cpu.regs.set_q(q);
         return false;
     }
-
-    // Undefined / Data processing
-    if (op & 0x0C00_0000) == 0 {
-        return exec_data_proc(cpu, op);
+    // DSP halfword multiplies (SMLAxy, SMLAWy, SMULWy, SMLALxy, SMULxy)
+    if cpu.is_arm9 && (op & 0x0F90_0090) == 0x0100_0080 {
+        return exec_dsp_mul(cpu, op);
     }
-
-    // Undefined fallback
-    let vec = cpu.vec_base(bus) + 0x04;
-    cpu.regs.exception(vec, MODE_UND, 4);
-    true
+    // BKPT
+    if cpu.is_arm9 && (op & 0x0FF0_00F0) == 0x0120_0070 {
+        return false;
+    }
+    // MRS
+    if (op & 0x0FBF_0FFF) == 0x010F_0000 {
+        let rd = ((op >> 12) & 0xF) as usize;
+        let use_spsr = (op & (1 << 22)) != 0;
+        cpu.regs.r[rd] = if use_spsr && cpu.regs.has_spsr() {
+            cpu.regs.spsr
+        } else {
+            cpu.regs.cpsr
+        };
+        return false;
+    }
+    // MSR register
+    if (op & 0x0FB0_FFF0) == 0x0120_F000 {
+        let rm = (op & 0xF) as usize;
+        exec_msr(cpu, op, cpu.regs.r[rm]);
+        return false;
+    }
+    exec_data_proc(cpu, op)
 }
 
 fn exec_msr(cpu: &mut Cpu, op: u32, val: u32) {
@@ -357,6 +355,7 @@ fn exec_msr(cpu: &mut Cpu, op: u32, val: u32) {
     }
 }
 
+#[inline(always)]
 fn exec_data_proc(cpu: &mut Cpu, op: u32) -> bool {
     let i_bit = (op & (1 << 25)) != 0;
     let opcode = (op >> 21) & 0xF;
@@ -666,6 +665,7 @@ fn exec_swp<B: MemoryBus>(cpu: &mut Cpu, bus: &mut B, op: u32) -> bool {
     false
 }
 
+#[inline(always)]
 fn exec_ldr_str<B: MemoryBus>(cpu: &mut Cpu, bus: &mut B, op: u32) -> bool {
     let i_bit = (op & (1 << 25)) != 0;
     let pre = (op & (1 << 24)) != 0;
@@ -732,6 +732,7 @@ fn exec_ldr_str<B: MemoryBus>(cpu: &mut Cpu, bus: &mut B, op: u32) -> bool {
     }
 }
 
+#[inline(always)]
 fn exec_halfword_doubleword<B: MemoryBus>(cpu: &mut Cpu, bus: &mut B, op: u32) -> bool {
     let pre = (op & (1 << 24)) != 0;
     let up = (op & (1 << 23)) != 0;

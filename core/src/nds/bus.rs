@@ -118,7 +118,19 @@ pub struct Bus {
     pub frame_count: u64,
     /// Monotonically incremented whenever observable memory, I/O, input, or
     /// side-effecting peripheral state changes (used by dynamic idle-loop detection).
-    pub state_gen: u64,
+    pub io_gen: u64,
+    pub ram_gen: u64,
+    pub mem_read_seq9: u64,
+    pub mem_read_seq7: u64,
+
+    // Cached 16 KiB VRAM bank page tables (`>= 0` = direct byte offset in `vram`,
+    // `-1` = unmapped, `-2` = overlapping multi-bank fallback).
+    vram_abg_lut: [i32; 32],
+    vram_bbg_lut: [i32; 8],
+    vram_aobj_lut: [i32; 16],
+    vram_bobj_lut: [i32; 8],
+    vram_lcdc_lut: [i32; 41],
+    vram_arm7_lut: [i32; 16],
 }
 
 impl Bus {
@@ -182,17 +194,192 @@ impl Bus {
             arm7_last_bios_opcode: 0,
             arm7_pc_in_bios: true,
             frame_count: 0,
-            state_gen: 0,
+            io_gen: 0,
+            ram_gen: 0,
+            mem_read_seq9: 0,
+            mem_read_seq7: 0,
+            vram_abg_lut: [-1; 32],
+            vram_bbg_lut: [-1; 8],
+            vram_aobj_lut: [-1; 16],
+            vram_bobj_lut: [-1; 8],
+            vram_lcdc_lut: [-1; 41],
+            vram_arm7_lut: [-1; 16],
+        }
+    }
+
+    fn rebuild_vram_luts(&mut self) {
+        let vc = self.vram_cnt;
+        let matches = |cnt: u8, mst: u8| (cnt & 0x80) != 0 && (cnt & 0x07) == mst;
+        let put = |slot: &mut i32, base: usize| {
+            *slot = if *slot == -1 { base as i32 } else { -2 };
+        };
+
+        // Region 0: Engine A BG (512K = 32 x 16K)
+        self.vram_abg_lut = [-1; 32];
+        for page in 0..32usize {
+            let off = page * 0x4000;
+            for b in 0..4 {
+                let c = vc[b];
+                if matches(c, 1) {
+                    let s = ((c >> 3) & 3) as usize;
+                    if off >= s * 0x2_0000 && off < (s + 1) * 0x2_0000 {
+                        put(&mut self.vram_abg_lut[page], VRAM_OFFSETS[b] + (off & 0x1_FFFF));
+                    }
+                }
+            }
+            if matches(vc[4], 1) && off < 0x1_0000 {
+                put(&mut self.vram_abg_lut[page], VRAM_OFFSETS[4] + off);
+            }
+            for b in 5..7 {
+                let c = vc[b];
+                if matches(c, 1) {
+                    let ofs = ((c >> 3) & 3) as usize;
+                    let base = (ofs & 1) * 0x4000 + (ofs >> 1) * 0x1_0000;
+                    let masked = off & 0x1_FFFF;
+                    if masked >= base && masked < base + 0x4000 {
+                        put(&mut self.vram_abg_lut[page], VRAM_OFFSETS[b] + (masked - base));
+                    }
+                }
+            }
+        }
+
+        // Region 1: Engine B BG (128K = 8 x 16K)
+        self.vram_bbg_lut = [-1; 8];
+        for page in 0..8usize {
+            let off = page * 0x4000;
+            if matches(vc[2], 4) {
+                put(&mut self.vram_bbg_lut[page], VRAM_OFFSETS[2] + off);
+            }
+            if matches(vc[7], 1) {
+                put(&mut self.vram_bbg_lut[page], VRAM_OFFSETS[7] + (off & 0x7FFF));
+            }
+            if matches(vc[8], 1) {
+                let m = off & 0xFFFF;
+                if m >= 0x8000 {
+                    put(&mut self.vram_bbg_lut[page], VRAM_OFFSETS[8] + (m - 0x8000));
+                }
+            }
+        }
+
+        // Region 2: Engine A OBJ (256K = 16 x 16K)
+        self.vram_aobj_lut = [-1; 16];
+        for page in 0..16usize {
+            let off = page * 0x4000;
+            for b in 0..2 {
+                let c = vc[b];
+                if matches(c, 2) {
+                    let s = ((c >> 3) & 1) as usize;
+                    if off >= s * 0x2_0000 && off < (s + 1) * 0x2_0000 {
+                        put(&mut self.vram_aobj_lut[page], VRAM_OFFSETS[b] + (off & 0x1_FFFF));
+                    }
+                }
+            }
+            if matches(vc[4], 2) && off < 0x1_0000 {
+                put(&mut self.vram_aobj_lut[page], VRAM_OFFSETS[4] + off);
+            }
+            for b in 5..7 {
+                let c = vc[b];
+                if matches(c, 2) {
+                    let ofs = ((c >> 3) & 3) as usize;
+                    let base = (ofs & 1) * 0x4000 + (ofs >> 1) * 0x1_0000;
+                    let masked = off & 0x1_FFFF;
+                    if masked >= base && masked < base + 0x4000 {
+                        put(&mut self.vram_aobj_lut[page], VRAM_OFFSETS[b] + (masked - base));
+                    }
+                }
+            }
+        }
+
+        // Region 3: Engine B OBJ (128K = 8 x 16K)
+        self.vram_bobj_lut = [-1; 8];
+        for page in 0..8usize {
+            let off = page * 0x4000;
+            if matches(vc[3], 4) {
+                put(&mut self.vram_bobj_lut[page], VRAM_OFFSETS[3] + off);
+            }
+            if matches(vc[8], 2) {
+                put(&mut self.vram_bobj_lut[page], VRAM_OFFSETS[8] + (off & 0x3FFF));
+            }
+        }
+
+        // Region 4: LCDC (656K = 41 x 16K)
+        self.vram_lcdc_lut = [-1; 41];
+        const BASES: [usize; 9] = [
+            0x00000, 0x20000, 0x40000, 0x60000, 0x80000, 0x90000, 0x94000, 0x98000, 0xA0000,
+        ];
+        for page in 0..41usize {
+            let off = page * 0x4000;
+            for b in 0..9 {
+                if matches(vc[b], 0) && off >= BASES[b] && off < BASES[b] + VRAM_SIZES[b] {
+                    put(&mut self.vram_lcdc_lut[page], VRAM_OFFSETS[b] + (off - BASES[b]));
+                }
+            }
+        }
+
+        // Region 5: ARM7 VRAM (256K = 16 x 16K)
+        self.vram_arm7_lut = [-1; 16];
+        for page in 0..16usize {
+            let off = page * 0x4000;
+            for b in 2..4 {
+                let c = vc[b];
+                if matches(c, 2) {
+                    let s = ((c >> 3) & 1) as usize;
+                    if off >= s * 0x2_0000 && off < (s + 1) * 0x2_0000 {
+                        put(&mut self.vram_arm7_lut[page], VRAM_OFFSETS[b] + (off & 0x1_FFFF));
+                    }
+                }
+            }
         }
     }
 
     #[inline(always)]
-    pub fn bump_state_gen(&mut self) {
-        self.state_gen = self.state_gen.wrapping_add(1);
+    fn vram_lut_lookup(&self, region: u8, addr: u32) -> (i32, usize) {
+        match region {
+            0 => {
+                let off = (addr & 0x7_FFFF) as usize;
+                (self.vram_abg_lut[off >> 14], off & 0x3FFF)
+            }
+            1 => {
+                let off = (addr & 0x1_FFFF) as usize;
+                (self.vram_bbg_lut[off >> 14], off & 0x3FFF)
+            }
+            2 => {
+                let off = (addr & 0x3_FFFF) as usize;
+                (self.vram_aobj_lut[off >> 14], off & 0x3FFF)
+            }
+            3 => {
+                let off = (addr & 0x1_FFFF) as usize;
+                (self.vram_bobj_lut[off >> 14], off & 0x3FFF)
+            }
+            4 => {
+                let off = (addr & 0xF_FFFF) as usize;
+                let page = off >> 14;
+                if page < 41 {
+                    (self.vram_lcdc_lut[page], off & 0x3FFF)
+                } else {
+                    (-1, 0)
+                }
+            }
+            5 => {
+                let off = (addr & 0x3_FFFF) as usize;
+                (self.vram_arm7_lut[off >> 14], off & 0x3FFF)
+            }
+            _ => (-1, 0),
+        }
+    }
+
+    #[inline(always)]
+    pub fn bump_io_gen(&mut self) {
+        self.io_gen = self.io_gen.wrapping_add(1);
+    }
+
+    #[inline(always)]
+    pub fn bump_ram_gen(&mut self) {
+        self.ram_gen = self.ram_gen.wrapping_add(1);
     }
 
     pub fn set_touch(&mut self, down: bool, x: u8, y: u8) {
-        self.bump_state_gen();
+        self.bump_io_gen();
         self.spi.set_touch(down, x, y);
         if down {
             self.extkeyin &= !(1 << 6);
@@ -202,7 +389,7 @@ impl Bus {
     }
 
     pub fn set_keys(&mut self, mask: u16) {
-        self.bump_state_gen();
+        self.bump_io_gen();
         // mask bits: 0=A, 1=B, 2=Sel, 3=Start, 4=R, 5=L, 6=Up, 7=Down, 8=Right?, wait standard GBA order:
         // 0=A,1=B,2=Select,3=Start,4=Right,5=Left,6=Up,7=Down,8=R,9=L,10=X,11=Y
         self.keyinput = (!mask) & 0x03FF;
@@ -469,15 +656,33 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     pub fn vram_read16(&self, region: u8, addr: u32) -> u16 {
-        let lo = self.vram_read8_mapped(region, addr) as u16;
-        let hi = self.vram_read8_mapped(region, addr + 1) as u16;
-        lo | (hi << 8)
+        let (entry, page_off) = self.vram_lut_lookup(region, addr & !1);
+        if entry >= 0 {
+            let idx = entry as usize + page_off;
+            u16::from_le_bytes([self.vram[idx], self.vram[idx + 1]])
+        } else if entry == -1 {
+            0
+        } else {
+            let lo = self.vram_read8_mapped(region, addr) as u16;
+            let hi = self.vram_read8_mapped(region, addr + 1) as u16;
+            lo | (hi << 8)
+        }
     }
 
+    #[inline(always)]
     fn vram_write16(&mut self, region: u8, addr: u32, val: u16) {
-        self.vram_write8_mapped(region, addr, val as u8);
-        self.vram_write8_mapped(region, addr + 1, (val >> 8) as u8);
+        let (entry, page_off) = self.vram_lut_lookup(region, addr & !1);
+        if entry >= 0 {
+            let idx = entry as usize + page_off;
+            let b = val.to_le_bytes();
+            self.vram[idx] = b[0];
+            self.vram[idx + 1] = b[1];
+        } else if entry != -1 {
+            self.vram_write8_mapped(region, addr, val as u8);
+            self.vram_write8_mapped(region, addr + 1, (val >> 8) as u8);
+        }
     }
 
     pub fn read_bg_extpal(&self, is_a: bool, slot: usize, pal_num: usize, idx: usize) -> u16 {
@@ -585,26 +790,19 @@ impl Bus {
             && addr < self.cp15.dtcm_base.wrapping_add(self.cp15.dtcm_size)
     }
 
+    #[inline(always)]
     pub fn fetch32_9(&self, addr: u32) -> u32 {
         let a = addr & !3;
         if self.is_itcm_fetch(a) {
-            let o = (a as usize) & (ITCM_SIZE - 1);
-            return u32::from_le_bytes([
-                self.itcm[o],
-                self.itcm[o + 1],
-                self.itcm[o + 2],
-                self.itcm[o + 3],
-            ]);
+            let o = (a as usize) & (ITCM_SIZE - 4);
+            let s = &self.itcm[o..o + 4];
+            return u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
         }
         match a >> 24 {
             0x02 => {
-                let o = (a as usize) & (MAIN_RAM_SIZE - 1);
-                u32::from_le_bytes([
-                    self.main_ram[o],
-                    self.main_ram[o + 1],
-                    self.main_ram[o + 2],
-                    self.main_ram[o + 3],
-                ])
+                let o = (a as usize) & (MAIN_RAM_SIZE - 4);
+                let s = &self.main_ram[o..o + 4];
+                u32::from_le_bytes([s[0], s[1], s[2], s[3]])
             }
             0x03 => {
                 let b0 = self.read_swram9(a) as u32;
@@ -626,6 +824,7 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     pub fn fetch16_9(&self, addr: u32) -> u16 {
         let w = self.fetch32_9(addr & !3);
         if (addr & 2) != 0 {
@@ -635,14 +834,21 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     pub fn read8_9(&mut self, addr: u32) -> u8 {
         if self.is_dtcm_data(addr) {
+            self.mem_read_seq9 = self.mem_read_seq9.wrapping_add(1);
             return self.dtcm[((addr - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 1)];
         }
         if self.is_itcm_data(addr) {
+            self.mem_read_seq9 = self.mem_read_seq9.wrapping_add(1);
             return self.itcm[(addr as usize) & (ITCM_SIZE - 1)];
         }
-        match addr >> 24 {
+        let region = addr >> 24;
+        if region != 0x04 {
+            self.mem_read_seq9 = self.mem_read_seq9.wrapping_add(1);
+        }
+        match region {
             0x02 => self.main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)],
             0x03 => self.read_swram9(addr),
             0x04 => self.io_read8_9(addr - 0x0400_0000),
@@ -666,26 +872,37 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     pub fn read16_9(&mut self, addr: u32) -> u16 {
         let a = addr & !1;
         if self.is_dtcm_data(a) {
-            let o = ((a - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 1);
-            return u16::from_le_bytes([self.dtcm[o], self.dtcm[o + 1]]);
+            self.mem_read_seq9 = self.mem_read_seq9.wrapping_add(1);
+            let o = ((a - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 2);
+            let s = &self.dtcm[o..o + 2];
+            return u16::from_le_bytes([s[0], s[1]]);
         }
         if self.is_itcm_data(a) {
-            let o = (a as usize) & (ITCM_SIZE - 1);
-            return u16::from_le_bytes([self.itcm[o], self.itcm[o + 1]]);
+            self.mem_read_seq9 = self.mem_read_seq9.wrapping_add(1);
+            let o = (a as usize) & (ITCM_SIZE - 2);
+            let s = &self.itcm[o..o + 2];
+            return u16::from_le_bytes([s[0], s[1]]);
         }
-        match a >> 24 {
+        let region = a >> 24;
+        if region != 0x04 {
+            self.mem_read_seq9 = self.mem_read_seq9.wrapping_add(1);
+        }
+        match region {
             0x02 => {
-                let o = (a as usize) & (MAIN_RAM_SIZE - 1);
-                u16::from_le_bytes([self.main_ram[o], self.main_ram[o + 1]])
+                let o = (a as usize) & (MAIN_RAM_SIZE - 2);
+                let s = &self.main_ram[o..o + 2];
+                u16::from_le_bytes([s[0], s[1]])
             }
             0x03 => (self.read_swram9(a) as u16) | ((self.read_swram9(a + 1) as u16) << 8),
             0x04 => self.io_read16_9(a - 0x0400_0000),
             0x05 => {
-                let o = (a as usize) & 0x7FF;
-                u16::from_le_bytes([self.pal[o], self.pal[o + 1]])
+                let o = (a as usize) & 0x7FE;
+                let s = &self.pal[o..o + 2];
+                u16::from_le_bytes([s[0], s[1]])
             }
             0x06 => {
                 let region = match (a >> 20) & 0xF {
@@ -698,39 +915,40 @@ impl Bus {
                 self.vram_read16(region, a)
             }
             0x07 => {
-                let o = (a as usize) & 0x7FF;
-                u16::from_le_bytes([self.oam[o], self.oam[o + 1]])
+                let o = (a as usize) & 0x7FE;
+                let s = &self.oam[o..o + 2];
+                u16::from_le_bytes([s[0], s[1]])
             }
             0x08..=0x09 => self.read_gba_slot16(a),
             0xFF if a >= 0xFFFF_0000 && a < 0xFFFF_1000 => {
                 let o = (a - 0xFFFF_0000) as usize;
-                u16::from_le_bytes([self.bios9[o], self.bios9[o + 1]])
+                let s = &self.bios9[o..o + 2];
+                u16::from_le_bytes([s[0], s[1]])
             }
             _ => 0,
         }
     }
 
+    #[inline(always)]
     pub fn read32_9(&mut self, addr: u32) -> u32 {
         let a = addr & !3;
         if self.is_dtcm_data(a) {
-            let o = ((a - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 1);
-            return u32::from_le_bytes([
-                self.dtcm[o],
-                self.dtcm[o + 1],
-                self.dtcm[o + 2],
-                self.dtcm[o + 3],
-            ]);
+            self.mem_read_seq9 = self.mem_read_seq9.wrapping_add(1);
+            let o = ((a - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 4);
+            let s = &self.dtcm[o..o + 4];
+            return u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
         }
         if self.is_itcm_data(a) {
-            let o = (a as usize) & (ITCM_SIZE - 1);
-            return u32::from_le_bytes([
-                self.itcm[o],
-                self.itcm[o + 1],
-                self.itcm[o + 2],
-                self.itcm[o + 3],
-            ]);
+            self.mem_read_seq9 = self.mem_read_seq9.wrapping_add(1);
+            let o = (a as usize) & (ITCM_SIZE - 4);
+            let s = &self.itcm[o..o + 4];
+            return u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
         }
-        match a >> 24 {
+        let region = a >> 24;
+        if region != 0x04 {
+            self.mem_read_seq9 = self.mem_read_seq9.wrapping_add(1);
+        }
+        match region {
             0x02 => {
                 let o = (a as usize) & (MAIN_RAM_SIZE - 1);
                 u32::from_le_bytes([
@@ -754,30 +972,45 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     pub fn write8_9(&mut self, addr: u32, val: u8) {
-        self.bump_state_gen();
         if self.is_dtcm_data(addr) {
+            self.bump_ram_gen();
             self.dtcm[((addr - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 1)] = val;
             return;
         }
         if self.is_itcm_data(addr) {
+            self.bump_ram_gen();
             self.itcm[(addr as usize) & (ITCM_SIZE - 1)] = val;
             return;
         }
         match addr >> 24 {
-            0x02 => self.main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)] = val,
-            0x03 => self.write_swram9(addr, val),
-            0x04 => self.io_write8_9(addr - 0x0400_0000, val),
-            0x08..=0x09 => self.slot2.write8(addr, val),
+            0x02 => {
+                self.bump_ram_gen();
+                self.main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)] = val;
+            }
+            0x03 => {
+                self.bump_ram_gen();
+                self.write_swram9(addr, val);
+            }
+            0x04 => {
+                self.bump_io_gen();
+                self.io_write8_9(addr - 0x0400_0000, val);
+            }
+            0x08..=0x09 => {
+                self.bump_ram_gen();
+                self.slot2.write8(addr, val);
+            }
             // NDS ignores 8-bit writes to Palette, VRAM, and OAM on ARM9
             _ => {}
         }
     }
 
+    #[inline(always)]
     pub fn write16_9(&mut self, addr: u32, val: u16) {
-        self.bump_state_gen();
         let a = addr & !1;
         if self.is_dtcm_data(a) {
+            self.bump_ram_gen();
             let o = ((a - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 1);
             let b = val.to_le_bytes();
             self.dtcm[o] = b[0];
@@ -785,6 +1018,7 @@ impl Bus {
             return;
         }
         if self.is_itcm_data(a) {
+            self.bump_ram_gen();
             let o = (a as usize) & (ITCM_SIZE - 1);
             let b = val.to_le_bytes();
             self.itcm[o] = b[0];
@@ -793,23 +1027,30 @@ impl Bus {
         }
         match a >> 24 {
             0x02 => {
+                self.bump_ram_gen();
                 let o = (a as usize) & (MAIN_RAM_SIZE - 1);
                 let b = val.to_le_bytes();
                 self.main_ram[o] = b[0];
                 self.main_ram[o + 1] = b[1];
             }
             0x03 => {
+                self.bump_ram_gen();
                 self.write_swram9(a, val as u8);
                 self.write_swram9(a + 1, (val >> 8) as u8);
             }
-            0x04 => self.io_write16_9(a - 0x0400_0000, val),
+            0x04 => {
+                self.bump_io_gen();
+                self.io_write16_9(a - 0x0400_0000, val);
+            }
             0x05 => {
+                self.bump_ram_gen();
                 let o = (a as usize) & 0x7FF;
                 let b = val.to_le_bytes();
                 self.pal[o] = b[0];
                 self.pal[o + 1] = b[1];
             }
             0x06 => {
+                self.bump_ram_gen();
                 let region = match (a >> 20) & 0xF {
                     0..=1 => 0,
                     2..=3 => 1,
@@ -820,35 +1061,45 @@ impl Bus {
                 self.vram_write16(region, a, val);
             }
             0x07 => {
+                self.bump_ram_gen();
                 let o = (a as usize) & 0x7FF;
                 let b = val.to_le_bytes();
                 self.oam[o] = b[0];
                 self.oam[o + 1] = b[1];
             }
-            0x08..=0x09 => self.slot2.write16(a, val),
+            0x08..=0x09 => {
+                self.bump_ram_gen();
+                self.slot2.write16(a, val);
+            }
             _ => {}
         }
     }
 
+    #[inline(always)]
     pub fn write32_9(&mut self, addr: u32, val: u32) {
-        self.bump_state_gen();
         let a = addr & !3;
         if self.is_dtcm_data(a) {
+            self.bump_ram_gen();
             let o = ((a - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 1);
             self.dtcm[o..o + 4].copy_from_slice(&val.to_le_bytes());
             return;
         }
         if self.is_itcm_data(a) {
+            self.bump_ram_gen();
             let o = (a as usize) & (ITCM_SIZE - 1);
             self.itcm[o..o + 4].copy_from_slice(&val.to_le_bytes());
             return;
         }
         match a >> 24 {
             0x02 => {
+                self.bump_ram_gen();
                 let o = (a as usize) & (MAIN_RAM_SIZE - 1);
                 self.main_ram[o..o + 4].copy_from_slice(&val.to_le_bytes());
             }
-            0x04 => self.io_write32_9(a - 0x0400_0000, val),
+            0x04 => {
+                self.bump_io_gen();
+                self.io_write32_9(a - 0x0400_0000, val);
+            }
             _ => {
                 self.write16_9(a, val as u16);
                 self.write16_9(a + 2, (val >> 16) as u16);
@@ -857,6 +1108,7 @@ impl Bus {
     }
 
     // --- ARM7 memory access ---
+    #[inline(always)]
     pub fn fetch32_7(&mut self, addr: u32) -> u32 {
         let a = addr & !3;
         self.arm7_pc_in_bios = a < 0x4000;
@@ -912,8 +1164,13 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     pub fn read8_7(&mut self, addr: u32) -> u8 {
-        match addr >> 24 {
+        let region = addr >> 24;
+        if region != 0x04 {
+            self.mem_read_seq7 = self.mem_read_seq7.wrapping_add(1);
+        }
+        match region {
             0x00 if addr < 0x4000 => {
                 if !self.arm7_pc_in_bios && addr < self.biosprot as u32 {
                     return (self.arm7_last_bios_opcode >> ((addr & 3) * 8)) as u8;
@@ -938,9 +1195,14 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     pub fn read16_7(&mut self, addr: u32) -> u16 {
         let a = addr & !1;
-        match a >> 24 {
+        let region = a >> 24;
+        if region != 0x04 {
+            self.mem_read_seq7 = self.mem_read_seq7.wrapping_add(1);
+        }
+        match region {
             0x00 if a < 0x4000 => {
                 (self.read8_7(a) as u16) | ((self.read8_7(a + 1) as u16) << 8)
             }
@@ -963,9 +1225,14 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     pub fn read32_7(&mut self, addr: u32) -> u32 {
         let a = addr & !3;
-        match a >> 24 {
+        let region = a >> 24;
+        if region != 0x04 {
+            self.mem_read_seq7 = self.mem_read_seq7.wrapping_add(1);
+        }
+        match region {
             0x02 => {
                 let o = (a as usize) & (MAIN_RAM_SIZE - 1);
                 u32::from_le_bytes([
@@ -989,35 +1256,50 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
     pub fn write8_7(&mut self, addr: u32, val: u8) {
-        self.bump_state_gen();
         match addr >> 24 {
-            0x02 => self.main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)] = val,
+            0x02 => {
+                self.bump_ram_gen();
+                self.main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)] = val;
+            }
             0x03 => {
+                self.bump_ram_gen();
                 if (addr & 0x0080_0000) != 0 {
                     self.arm7_wram[(addr as usize) & (ARM7_WRAM_SIZE - 1)] = val;
                 } else {
                     self.write_swram7(addr, val);
                 }
             }
-            0x04 => self.io_write8_7(addr - 0x0400_0000, val),
-            0x06 => self.vram_write8_mapped(5, addr, val),
-            0x08..=0x09 => self.slot2.write8(addr, val),
+            0x04 => {
+                self.bump_io_gen();
+                self.io_write8_7(addr - 0x0400_0000, val);
+            }
+            0x06 => {
+                self.bump_ram_gen();
+                self.vram_write8_mapped(5, addr, val);
+            }
+            0x08..=0x09 => {
+                self.bump_ram_gen();
+                self.slot2.write8(addr, val);
+            }
             _ => {}
         }
     }
 
+    #[inline(always)]
     pub fn write16_7(&mut self, addr: u32, val: u16) {
-        self.bump_state_gen();
         let a = addr & !1;
         match a >> 24 {
             0x02 => {
+                self.bump_ram_gen();
                 let o = (a as usize) & (MAIN_RAM_SIZE - 1);
                 let b = val.to_le_bytes();
                 self.main_ram[o] = b[0];
                 self.main_ram[o + 1] = b[1];
             }
             0x03 => {
+                self.bump_ram_gen();
                 if (a & 0x0080_0000) != 0 {
                     let o = (a as usize) & (ARM7_WRAM_SIZE - 1);
                     let b = val.to_le_bytes();
@@ -1028,26 +1310,40 @@ impl Bus {
                     self.write_swram7(a + 1, (val >> 8) as u8);
                 }
             }
-            0x04 => self.io_write16_7(a - 0x0400_0000, val),
-            0x06 => self.vram_write16(5, a, val),
-            0x08..=0x09 => self.slot2.write16(a, val),
+            0x04 => {
+                self.bump_io_gen();
+                self.io_write16_7(a - 0x0400_0000, val);
+            }
+            0x06 => {
+                self.bump_ram_gen();
+                self.vram_write16(5, a, val);
+            }
+            0x08..=0x09 => {
+                self.bump_ram_gen();
+                self.slot2.write16(a, val);
+            }
             _ => {}
         }
     }
 
+    #[inline(always)]
     pub fn write32_7(&mut self, addr: u32, val: u32) {
-        self.bump_state_gen();
         let a = addr & !3;
         match a >> 24 {
             0x02 => {
+                self.bump_ram_gen();
                 let o = (a as usize) & (MAIN_RAM_SIZE - 1);
                 self.main_ram[o..o + 4].copy_from_slice(&val.to_le_bytes());
             }
             0x03 if (a & 0x0080_0000) != 0 => {
+                self.bump_ram_gen();
                 let o = (a as usize) & (ARM7_WRAM_SIZE - 1);
                 self.arm7_wram[o..o + 4].copy_from_slice(&val.to_le_bytes());
             }
-            0x04 => self.io_write32_7(a - 0x0400_0000, val),
+            0x04 => {
+                self.bump_io_gen();
+                self.io_write32_7(a - 0x0400_0000, val);
+            }
             _ => {
                 self.write16_7(a, val as u16);
                 self.write16_7(a + 2, (val >> 16) as u16);
@@ -1071,12 +1367,12 @@ impl Bus {
             0x004 => (self.dispstat9 as u32) | ((self.vcount as u32) << 16),
             0x000..=0x05F | 0x064..=0x06F => self.gpu_a.read32(off),
             0x060 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.gpu3d.read32(0x060)
             }
             0x0B0..=0x0EF => self.dma9.read32(off),
             0x100..=0x10F => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 let idx = ((off - 0x100) / 4) as usize;
                 (self.timers9.read16(idx, 0) as u32) | ((self.timers9.read16(idx, 1) as u32) << 16)
             }
@@ -1105,18 +1401,18 @@ impl Bus {
             }
             0x248 => (self.vram_cnt[7] as u32) | ((self.vram_cnt[8] as u32) << 8),
             0x280..=0x2BF => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.math.read32(off)
             }
             0x300 => self.postflg9 as u32,
             0x304 => self.powcnt1 as u32,
             0x600..=0x6A3 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.gpu3d.read32(off)
             }
             0x1000..=0x106F => self.gpu_b.read32(off - 0x1000),
             0x10_0000 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 let (word, other_irq) = self.ipc.recv_fifo(0);
                 self.if7 |= other_irq;
                 if other_irq != 0 {
@@ -1125,7 +1421,7 @@ impl Bus {
                 word
             }
             0x10_0010 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.read_gamecard_data(true)
             } // No game card
             _ => 0,
@@ -1135,11 +1431,23 @@ impl Bus {
     fn io_write8_9(&mut self, off: u32, val: u8) {
         match off {
             0x1A8..=0x1AF => self.write_card_cmd_byte((off - 0x1A8) as usize, val),
-            0x240..=0x243 => self.vram_cnt[(off - 0x240) as usize] = val,
-            0x244..=0x246 => self.vram_cnt[(off - 0x240) as usize] = val,
+            0x240..=0x243 => {
+                self.vram_cnt[(off - 0x240) as usize] = val;
+                self.rebuild_vram_luts();
+            }
+            0x244..=0x246 => {
+                self.vram_cnt[(off - 0x240) as usize] = val;
+                self.rebuild_vram_luts();
+            }
             0x247 => self.wram_cnt = val & 3,
-            0x248 => self.vram_cnt[7] = val,
-            0x249 => self.vram_cnt[8] = val,
+            0x248 => {
+                self.vram_cnt[7] = val;
+                self.rebuild_vram_luts();
+            }
+            0x249 => {
+                self.vram_cnt[8] = val;
+                self.rebuild_vram_luts();
+            }
             0x300 => self.postflg9 |= val & 1,
             _ => {
                 let aligned = off & !1;
@@ -1212,22 +1520,27 @@ impl Bus {
             0x240 => {
                 self.vram_cnt[0] = val as u8;
                 self.vram_cnt[1] = (val >> 8) as u8;
+                self.rebuild_vram_luts();
             }
             0x242 => {
                 self.vram_cnt[2] = val as u8;
                 self.vram_cnt[3] = (val >> 8) as u8;
+                self.rebuild_vram_luts();
             }
             0x244 => {
                 self.vram_cnt[4] = val as u8;
                 self.vram_cnt[5] = (val >> 8) as u8;
+                self.rebuild_vram_luts();
             }
             0x246 => {
                 self.vram_cnt[6] = val as u8;
                 self.wram_cnt = ((val >> 8) & 3) as u8;
+                self.rebuild_vram_luts();
             }
             0x248 => {
                 self.vram_cnt[7] = val as u8;
                 self.vram_cnt[8] = (val >> 8) as u8;
+                self.rebuild_vram_luts();
             }
             0x280..=0x2BF => {
                 let base = off & !3;
@@ -1280,11 +1593,11 @@ impl Bus {
     fn io_read8_7(&mut self, off: u32) -> u8 {
         match off {
             0x138 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.rtc.read()
             }
             0x1C2 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.spi.data
             }
             0x240 => {
@@ -1315,17 +1628,17 @@ impl Bus {
             0x132 => self.keycnt,
             0x136 => self.extkeyin,
             0x138 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.rtc.read() as u16
             }
             0x180 => self.ipc.read_sync(1),
             0x184 => self.ipc.read_fifo_cnt(1),
             0x1C0 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.spi.read_cnt()
             }
             0x1C2 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.spi.data as u16
             }
             0x204 => self.exmem_stat,
@@ -1334,7 +1647,7 @@ impl Bus {
             0x304 => self.powcnt2,
             0x308 => self.biosprot,
             0x80_0000..=0x80_FFFF => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.wifi.read16(off - 0x80_0000)
             }
             _ => {
@@ -1349,14 +1662,14 @@ impl Bus {
             0x004 => (self.dispstat7 as u32) | ((self.vcount as u32) << 16),
             0x0B0..=0x0DF => self.dma7.read32(off),
             0x100..=0x10F => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 let idx = ((off - 0x100) / 4) as usize;
                 (self.timers7.read16(idx, 0) as u32) | ((self.timers7.read16(idx, 1) as u32) << 16)
             }
             0x130 => (self.keyinput as u32) | ((self.keycnt as u32) << 16),
             0x134 => (self.extkeyin as u32) << 16,
             0x138 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.rtc.read() as u32
             }
             0x180 => self.ipc.read_sync(1) as u32,
@@ -1366,7 +1679,7 @@ impl Bus {
             0x1A8 => self.read_card_cmd_word(0),
             0x1AC => self.read_card_cmd_word(4),
             0x1C0 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 (self.spi.read_cnt() as u32) | ((self.spi.data as u32) << 16)
             }
             0x204 => self.exmem_stat as u32,
@@ -1379,13 +1692,13 @@ impl Bus {
             0x308 => self.biosprot as u32,
             0x400..=0x51C => self.spu.read32(off - 0x400),
             0x80_0000..=0x80_FFFF => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 let lo = self.wifi.read16(off - 0x80_0000) as u32;
                 let hi = self.wifi.read16(off - 0x80_0000 + 2) as u32;
                 lo | (hi << 16)
             }
             0x10_0000 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 let (word, other_irq) = self.ipc.recv_fifo(1);
                 self.if9 |= other_irq;
                 if other_irq != 0 {
@@ -1394,7 +1707,7 @@ impl Bus {
                 word
             }
             0x10_0010 => {
-                self.bump_state_gen();
+                self.bump_ram_gen();
                 self.read_gamecard_data(false)
             }
             _ => 0,
@@ -1886,7 +2199,7 @@ impl Bus {
             for &(addr, val) in &cap_writes[..cap_len] {
                 main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)] = val;
             }
-            self.bump_state_gen();
+            self.bump_ram_gen();
         }
     }
 
@@ -1896,9 +2209,38 @@ impl Bus {
         let pal = &self.pal;
         let oam = &self.oam;
 
+        let vram_abg_lut = &self.vram_abg_lut;
+        let vram_bbg_lut = &self.vram_bbg_lut;
+        let vram_aobj_lut = &self.vram_aobj_lut;
+        let vram_bobj_lut = &self.vram_bobj_lut;
         let matches = |cnt: u8, mst: u8| (cnt & 0x80) != 0 && (cnt & 0x07) == mst;
 
         let read_vram_region = |region: u8, addr: u32| -> u16 {
+            let (entry, page_off) = match region {
+                0 => {
+                    let off = (addr & 0x7_FFFE) as usize;
+                    (vram_abg_lut[off >> 14], off & 0x3FFF)
+                }
+                1 => {
+                    let off = (addr & 0x1_FFFE) as usize;
+                    (vram_bbg_lut[off >> 14], off & 0x3FFF)
+                }
+                2 => {
+                    let off = (addr & 0x3_FFFE) as usize;
+                    (vram_aobj_lut[off >> 14], off & 0x3FFF)
+                }
+                3 => {
+                    let off = (addr & 0x1_FFFE) as usize;
+                    (vram_bobj_lut[off >> 14], off & 0x3FFF)
+                }
+                _ => (-1, 0),
+            };
+            if entry >= 0 {
+                let idx = entry as usize + page_off;
+                return u16::from_le_bytes([vram[idx], vram[idx + 1]]);
+            } else if entry == -1 {
+                return 0;
+            }
             let mut lo = 0u8;
             let mut hi = 0u8;
             let rd_pair = |off_base: usize, idx: usize, lo: &mut u8, hi: &mut u8| {

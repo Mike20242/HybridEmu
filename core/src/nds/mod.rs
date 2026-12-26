@@ -26,7 +26,7 @@ pub const VISIBLE_SCANLINES: u16 = 192;
 // HDraw ≈ 1606 ARM7 cycles, HBlank ≈ 524 ARM7 cycles
 const HDRAW_ARM7_CYCLES: u32 = 1606;
 const HBLANK_ARM7_CYCLES: u32 = 524;
-const SLICE_ARM7_CYCLES: u32 = 64;
+const SLICE_ARM7_CYCLES: u32 = 128;
 
 pub struct Nds {
     pub arm9: Cpu,
@@ -325,8 +325,35 @@ impl Nds {
                 if self.arm9.is_idle_sleeping(&mut self.bus) {
                     break;
                 }
-                let used = self.arm9.step(&mut self.bus);
-                c9 = c9.saturating_sub(used);
+                // Tight ARM fast-path slice when no IRQ is pending and CPU stays in ARM mode.
+                if (self.bus.ie9 & self.bus.if9) == 0 && !self.arm9.regs.thumb() {
+                    while c9 > 0 {
+                        let pc = self.arm9.regs.r[15] & !3;
+                        let op = self.bus.fetch32_9(pc);
+                        self.arm9.regs.r[15] = pc.wrapping_add(8);
+                        let branched = cpu::arm::exec(&mut self.arm9, &mut self.bus, op);
+                        if branched {
+                            self.arm9.record_backward_branch(&self.bus, pc);
+                            c9 = c9.saturating_sub(3);
+                            if self.arm9.idle_sleeping
+                                || self.bus.halt9
+                                || (self.bus.ie9 & self.bus.if9) != 0
+                                || self.arm9.regs.thumb()
+                            {
+                                break;
+                            }
+                        } else {
+                            self.arm9.regs.r[15] = pc.wrapping_add(4);
+                            c9 = c9.saturating_sub(2);
+                            if self.bus.halt9 || (self.bus.ie9 & self.bus.if9) != 0 {
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    let used = self.arm9.step(&mut self.bus);
+                    c9 = c9.saturating_sub(used);
+                }
             }
 
             let mut c7 = chunk;
