@@ -19,6 +19,9 @@ pub trait MemoryBus {
     fn is_halted(&mut self, is_arm9: bool) -> bool;
     fn cp15_read(&self, cn: u32, cm: u32, cp: u32) -> u32;
     fn cp15_write(&mut self, cn: u32, cm: u32, cp: u32, val: u32);
+    fn state_gen(&self) -> u64 {
+        0
+    }
 }
 
 impl MemoryBus for Bus {
@@ -153,11 +156,23 @@ impl MemoryBus for Bus {
             self.halt9 = true;
         }
     }
+
+    #[inline(always)]
+    fn state_gen(&self) -> u64 {
+        self.state_gen
+    }
 }
 
 pub struct Cpu {
     pub regs: CpuRegs,
     pub is_arm9: bool,
+    pub idle_sleeping: bool,
+    idle_sleep_gen: u64,
+    idle_target_pc: u32,
+    idle_regs: [u32; 16],
+    idle_cpsr: u32,
+    idle_gen: u64,
+    idle_valid: bool,
 }
 
 impl Cpu {
@@ -166,7 +181,33 @@ impl Cpu {
         Self {
             regs: CpuRegs::new(entry),
             is_arm9,
+            idle_sleeping: false,
+            idle_sleep_gen: 0,
+            idle_target_pc: 0,
+            idle_regs: [0; 16],
+            idle_cpsr: 0,
+            idle_gen: 0,
+            idle_valid: false,
         }
+    }
+
+    #[inline(always)]
+    pub fn wake_idle(&mut self) {
+        self.idle_sleeping = false;
+        self.idle_valid = false;
+    }
+
+    #[inline(always)]
+    pub fn is_idle_sleeping<B: MemoryBus>(&mut self, bus: &mut B) -> bool {
+        if !self.idle_sleeping {
+            return false;
+        }
+        if bus.state_gen() != self.idle_sleep_gen || bus.irq_state(self.is_arm9).0 {
+            self.idle_sleeping = false;
+            self.idle_valid = false;
+            return false;
+        }
+        true
     }
 
     #[inline(always)]
@@ -217,6 +258,7 @@ impl Cpu {
     pub fn check_irq<B: MemoryBus>(&mut self, bus: &mut B) -> bool {
         let (pending, ime_on) = bus.irq_state(self.is_arm9);
         if pending && ime_on && (self.regs.cpsr & FLAG_I) == 0 {
+            self.wake_idle();
             let old_cpsr = self.regs.cpsr;
             let ret_addr = self.regs.r[15].wrapping_add(4);
             let vec = self.vec_base(bus) + 0x18;
@@ -230,9 +272,33 @@ impl Cpu {
         false
     }
 
+    #[inline(always)]
+    fn record_backward_branch<B: MemoryBus>(&mut self, bus: &B, from_pc: u32) {
+        let new_pc = self.regs.r[15];
+        if new_pc <= from_pc && from_pc.wrapping_sub(new_pc) <= 0x200 {
+            let gen = bus.state_gen();
+            if self.idle_valid
+                && new_pc == self.idle_target_pc
+                && self.regs.cpsr == self.idle_cpsr
+                && self.regs.r == self.idle_regs
+                && gen == self.idle_gen
+            {
+                self.idle_sleeping = true;
+                self.idle_sleep_gen = gen;
+                self.idle_valid = false;
+            } else {
+                self.idle_target_pc = new_pc;
+                self.idle_regs = self.regs.r;
+                self.idle_cpsr = self.regs.cpsr;
+                self.idle_gen = gen;
+                self.idle_valid = true;
+            }
+        }
+    }
+
     /// Executes one instruction and returns elapsed cycles (CPU clock domain).
     pub fn step<B: MemoryBus>(&mut self, bus: &mut B) -> u32 {
-        if bus.is_halted(self.is_arm9) {
+        if bus.is_halted(self.is_arm9) || self.is_idle_sleeping(bus) {
             return 8;
         }
 
@@ -245,19 +311,136 @@ impl Cpu {
             let op = self.fetch16(bus, pc);
             self.regs.r[15] = pc.wrapping_add(4);
             let branched = thumb::exec(self, bus, op);
-            if !branched {
+            if branched {
+                self.record_backward_branch(bus, pc);
+                3
+            } else {
                 self.regs.r[15] = pc.wrapping_add(2);
+                2
             }
-            if branched { 3 } else { 2 }
         } else {
             let pc = self.regs.r[15] & !3;
             let op = self.fetch32(bus, pc);
             self.regs.r[15] = pc.wrapping_add(8);
             let branched = arm::exec(self, bus, op);
-            if !branched {
+            if branched {
+                self.record_backward_branch(bus, pc);
+                3
+            } else {
                 self.regs.r[15] = pc.wrapping_add(4);
+                2
             }
-            if branched { 3 } else { 2 }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockBus {
+        mem: [u32; 16],
+        gen: u64,
+        irq_pending: bool,
+    }
+
+    impl MemoryBus for MockBus {
+        fn fetch32(&mut self, _is_arm9: bool, addr: u32) -> u32 {
+            self.mem[((addr as usize) >> 2) & 15]
+        }
+        fn fetch16(&mut self, _is_arm9: bool, _addr: u32) -> u16 {
+            0
+        }
+        fn read8(&mut self, _is_arm9: bool, _addr: u32) -> u8 {
+            0
+        }
+        fn read16(&mut self, _is_arm9: bool, _addr: u32) -> u16 {
+            100
+        }
+        fn read32(&mut self, _is_arm9: bool, _addr: u32) -> u32 {
+            100
+        }
+        fn write8(&mut self, _is_arm9: bool, _addr: u32, _val: u8) {
+            self.gen = self.gen.wrapping_add(1);
+        }
+        fn write16(&mut self, _is_arm9: bool, _addr: u32, _val: u16) {
+            self.gen = self.gen.wrapping_add(1);
+        }
+        fn write32(&mut self, _is_arm9: bool, _addr: u32, _val: u32) {
+            self.gen = self.gen.wrapping_add(1);
+        }
+        fn vec_base(&self, _is_arm9: bool) -> u32 {
+            0
+        }
+        fn irq_state(&mut self, _is_arm9: bool) -> (bool, bool) {
+            (self.irq_pending, false)
+        }
+        fn is_halted(&mut self, _is_arm9: bool) -> bool {
+            false
+        }
+        fn cp15_read(&self, _cn: u32, _cm: u32, _cp: u32) -> u32 {
+            0
+        }
+        fn cp15_write(&mut self, _cn: u32, _cm: u32, _cp: u32, _val: u32) {}
+        fn state_gen(&self) -> u64 {
+            self.gen
+        }
+    }
+
+    #[test]
+    fn idle_detector_sleeps_on_poll_loop_and_wakes_on_state_change() {
+        let mut bus = MockBus {
+            mem: [0; 16],
+            gen: 1,
+            irq_pending: false,
+        };
+        // ldrh r0, [r1] ; cmp r0, #192 ; bcc -16
+        bus.mem[0] = 0xE1D1_00B0;
+        bus.mem[1] = 0xE350_00C0;
+        bus.mem[2] = 0x3AFF_FFFC;
+
+        let mut cpu = Cpu::new(true);
+        cpu.regs.r[15] = 0;
+        cpu.regs.r[1] = 0x0400_0006;
+
+        // First two loop iterations establish identical state and enter idle sleep.
+        for _ in 0..6 {
+            cpu.step(&mut bus);
+        }
+        assert!(cpu.is_idle_sleeping(&mut bus));
+
+        // External write/state change wakes immediately.
+        bus.gen += 1;
+        assert!(!cpu.is_idle_sleeping(&mut bus));
+
+        // Re-enter sleep, then wake on IRQ.
+        for _ in 0..6 {
+            cpu.step(&mut bus);
+        }
+        assert!(cpu.is_idle_sleeping(&mut bus));
+        bus.irq_pending = true;
+        assert!(!cpu.is_idle_sleeping(&mut bus));
+    }
+
+    #[test]
+    fn idle_detector_ignores_countdown_delay_loops() {
+        let mut bus = MockBus {
+            mem: [0; 16],
+            gen: 1,
+            irq_pending: false,
+        };
+        // subs r0, r0, #1 ; bne -12
+        bus.mem[0] = 0xE250_0001;
+        bus.mem[1] = 0x1AFF_FFFD;
+
+        let mut cpu = Cpu::new(true);
+        cpu.regs.r[15] = 0;
+        cpu.regs.r[0] = 5;
+
+        for _ in 0..10 {
+            cpu.step(&mut bus);
+            assert!(!cpu.idle_sleeping, "countdown loop must never trigger idle sleep");
+        }
+        assert_eq!(cpu.regs.r[0], 0);
     }
 }

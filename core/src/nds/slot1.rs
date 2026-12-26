@@ -173,60 +173,145 @@ impl Slot1Card {
     }
 
     /// Initializes KEY1 Blowfish command decryption using the loaded `bios7.bin`,
-    /// and re-encrypts decrypted Secure Area dumps (`0xE7FFDEFF`) in-place so the
-    /// real DS BIOS validates `"encryObj"` and displays the cartridge on the home menu.
+    /// re-encrypts decrypted Secure Area dumps (`0xE7FFDEFF`) in-place, and
+    /// relocates unencrypted homebrew ARM9/ARM7 binaries past `0x8000` so the real
+    /// DS BIOS boots them without wiping `0x02000000..0x02000800` with `0xE7FFDEFF`.
     pub fn init_key1(&mut self, bios7: &[u8]) {
-        if self.rom.len() >= 0x10 {
-            let gamecode = u32::from_le_bytes([
-                self.rom[0x0C],
-                self.rom[0x0D],
-                self.rom[0x0E],
-                self.rom[0x0F],
-            ]);
-            self.key1 = Key1Cipher::from_bios7(gamecode, bios7);
+        if self.rom.len() < 0x170 {
+            return;
+        }
+        let gamecode = u32::from_le_bytes([
+            self.rom[0x0C],
+            self.rom[0x0D],
+            self.rom[0x0E],
+            self.rom[0x0F],
+        ]);
+        self.key1 = Key1Cipher::from_bios7(gamecode, bios7);
 
-            if self.rom.len() >= 0x4800 && self.rom[0x4000..0x4004] == [0xFF, 0xDE, 0xFF, 0xE7] {
-                if let (Some(k2), Some(k3)) = (
-                    Key1Cipher::from_bios7_level(gamecode, bios7, 2),
-                    Key1Cipher::from_bios7_level(gamecode, bios7, 3),
-                ) {
-                    // Restore standard Secure Area header marker, then encrypt with level 3
-                    // and double-encrypt the first 8 bytes with level 2 (per GBATEK).
-                    self.rom[0x4000..0x4008].copy_from_slice(b"encryObj");
-                    for off in (0x4000..0x4800).step_by(8) {
-                        let mut lo = u32::from_le_bytes([
-                            self.rom[off],
-                            self.rom[off + 1],
-                            self.rom[off + 2],
-                            self.rom[off + 3],
-                        ]);
-                        let mut hi = u32::from_le_bytes([
-                            self.rom[off + 4],
-                            self.rom[off + 5],
-                            self.rom[off + 6],
-                            self.rom[off + 7],
-                        ]);
-                        k3.encrypt64(&mut lo, &mut hi);
-                        self.rom[off..off + 4].copy_from_slice(&lo.to_le_bytes());
-                        self.rom[off + 4..off + 8].copy_from_slice(&hi.to_le_bytes());
-                    }
+        // Decrypted retail dump: restore "encryObj" and re-encrypt the 2 KiB Secure Area.
+        if self.rom.len() >= 0x4800 && self.rom[0x4000..0x4004] == [0xFF, 0xDE, 0xFF, 0xE7] {
+            if let (Some(k2), Some(k3)) = (
+                Key1Cipher::from_bios7_level(gamecode, bios7, 2),
+                Key1Cipher::from_bios7_level(gamecode, bios7, 3),
+            ) {
+                // Restore standard Secure Area header marker, then encrypt with level 3
+                // and double-encrypt the first 8 bytes with level 2 (per GBATEK).
+                self.rom[0x4000..0x4008].copy_from_slice(b"encryObj");
+                for off in (0x4000..0x4800).step_by(8) {
                     let mut lo = u32::from_le_bytes([
-                        self.rom[0x4000],
-                        self.rom[0x4001],
-                        self.rom[0x4002],
-                        self.rom[0x4003],
+                        self.rom[off],
+                        self.rom[off + 1],
+                        self.rom[off + 2],
+                        self.rom[off + 3],
                     ]);
                     let mut hi = u32::from_le_bytes([
-                        self.rom[0x4004],
-                        self.rom[0x4005],
-                        self.rom[0x4006],
-                        self.rom[0x4007],
+                        self.rom[off + 4],
+                        self.rom[off + 5],
+                        self.rom[off + 6],
+                        self.rom[off + 7],
                     ]);
-                    k2.encrypt64(&mut lo, &mut hi);
-                    self.rom[0x4000..0x4004].copy_from_slice(&lo.to_le_bytes());
-                    self.rom[0x4004..0x4008].copy_from_slice(&hi.to_le_bytes());
+                    k3.encrypt64(&mut lo, &mut hi);
+                    self.rom[off..off + 4].copy_from_slice(&lo.to_le_bytes());
+                    self.rom[off + 4..off + 8].copy_from_slice(&hi.to_le_bytes());
                 }
+                let mut lo = u32::from_le_bytes([
+                    self.rom[0x4000],
+                    self.rom[0x4001],
+                    self.rom[0x4002],
+                    self.rom[0x4003],
+                ]);
+                let mut hi = u32::from_le_bytes([
+                    self.rom[0x4004],
+                    self.rom[0x4005],
+                    self.rom[0x4006],
+                    self.rom[0x4007],
+                ]);
+                k2.encrypt64(&mut lo, &mut hi);
+                self.rom[0x4000..0x4004].copy_from_slice(&lo.to_le_bytes());
+                self.rom[0x4004..0x4008].copy_from_slice(&hi.to_le_bytes());
             }
+            return;
+        }
+
+        // Direct boot (already in KEY2 mode) loads ARM9/ARM7 straight from the original ROM.
+        if self.mode == CardMode::Key2 {
+            return;
+        }
+
+        // Leave valid KEY1-encrypted retail ROMs untouched.
+        if Self::has_valid_encry_obj(&self.rom, gamecode, bios7) {
+            return;
+        }
+
+        self.relocate_unencrypted_homebrew_segments();
+    }
+
+    fn has_valid_encry_obj(rom: &[u8], gamecode: u32, bios7: &[u8]) -> bool {
+        if rom.len() < 0x4800 {
+            return false;
+        }
+        let (Some(k2), Some(k3)) = (
+            Key1Cipher::from_bios7_level(gamecode, bios7, 2),
+            Key1Cipher::from_bios7_level(gamecode, bios7, 3),
+        ) else {
+            return false;
+        };
+        let mut lo = u32::from_le_bytes([rom[0x4000], rom[0x4001], rom[0x4002], rom[0x4003]]);
+        let mut hi = u32::from_le_bytes([rom[0x4004], rom[0x4005], rom[0x4006], rom[0x4007]]);
+        k2.decrypt64(&mut lo, &mut hi);
+        k3.decrypt64(&mut lo, &mut hi);
+        lo.to_le_bytes() == *b"encr" && hi.to_le_bytes() == *b"yObj"
+    }
+
+    /// Appends a copy of any ARM9/ARM7 segment located below `0x8000` (e.g. `ndstool -h 0x4000`
+    /// homebrew ROMs) so all original file offsets (FNT/FAT/banner/icon) stay valid while the
+    /// real DS BIOS reads the binaries via KEY2 `0xB7` commands instead of overwriting the
+    /// first 2 KiB of ARM9 RAM with `0xE7FFDEFF`.
+    fn relocate_unencrypted_homebrew_segments(&mut self) {
+        const MAX_SEGMENT_BYTES: usize = 16 * 1024 * 1024;
+        let orig_len = self.rom.len();
+        let mut changed = false;
+
+        for (off_field, size_field) in [(0x20usize, 0x2Cusize), (0x30usize, 0x3Cusize)] {
+            let seg_off = u32::from_le_bytes([
+                self.rom[off_field],
+                self.rom[off_field + 1],
+                self.rom[off_field + 2],
+                self.rom[off_field + 3],
+            ]) as usize;
+            let seg_size = u32::from_le_bytes([
+                self.rom[size_field],
+                self.rom[size_field + 1],
+                self.rom[size_field + 2],
+                self.rom[size_field + 3],
+            ]) as usize;
+            if (0x200..0x8000).contains(&seg_off)
+                && seg_size > 0
+                && seg_size <= MAX_SEGMENT_BYTES
+                && seg_off.checked_add(seg_size).is_some_and(|end| end <= orig_len)
+            {
+                let new_off = (self.rom.len().max(0x8000) + 0xFFF) & !0xFFF;
+                self.rom.resize(new_off + seg_size, 0);
+                self.rom.copy_within(seg_off..seg_off + seg_size, new_off);
+                self.rom[off_field..off_field + 4].copy_from_slice(&(new_off as u32).to_le_bytes());
+                changed = true;
+            }
+        }
+
+        if changed {
+            let padded_len = (self.rom.len() + 0x1FF) & !0x1FF;
+            self.rom.resize(padded_len, 0);
+            self.rom[0x80..0x84].copy_from_slice(&(padded_len as u32).to_le_bytes());
+            let mut cap = 0u8;
+            while 0x2_0000usize.checked_shl(cap as u32).unwrap_or(usize::MAX) < padded_len
+                && cap < 15
+            {
+                cap += 1;
+            }
+            self.rom[0x14] = cap;
+            let crc = nds_crc16(&self.rom[0x00..0x15E]);
+            self.rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
+            self.chip_id = chip_id_for_rom_len(self.rom.len());
         }
     }
 
@@ -424,5 +509,105 @@ mod tests {
         card.cmd = [0xB7, off[0], off[1], off[2], off[3], 0, 0, 0];
         card.start_command();
         assert_eq!(card.read_word(), 0x1234_0001);
+    }
+
+    fn make_fake_bios7() -> Vec<u8> {
+        let mut fake_bios7 = vec![0u8; 0x2000];
+        for i in 0..KEYBUF_BYTES {
+            fake_bios7[0x30 + i] = ((i.wrapping_mul(37)) ^ 0xA5) as u8;
+        }
+        fake_bios7
+    }
+
+    #[test]
+    fn relocates_unencrypted_homebrew_below_0x8000() {
+        let mut rom = vec![0u8; 0x1_0400];
+        rom[0x0C..0x10].copy_from_slice(b"FLPC");
+        // ARM9 at 0x4000, size 0x9000, unencrypted entry opcode
+        rom[0x20..0x24].copy_from_slice(&0x4000u32.to_le_bytes());
+        rom[0x2C..0x30].copy_from_slice(&0x9000u32.to_le_bytes());
+        rom[0x4000..0x4004].copy_from_slice(&0xE321_F0DFu32.to_le_bytes());
+        rom[0xCFFC..0xD000].copy_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        // ARM7 at 0xD000 (already >= 0x8000)
+        rom[0x30..0x34].copy_from_slice(&0xD000u32.to_le_bytes());
+        rom[0x3C..0x40].copy_from_slice(&0x0500u32.to_le_bytes());
+        // Banner/icon marker stays at original offset
+        rom[0xE000..0xE004].copy_from_slice(&0x1357_2468u32.to_le_bytes());
+
+        let bios7 = make_fake_bios7();
+        let mut card = Slot1Card::from_rom(rom);
+        card.init_key1(&bios7);
+
+        let new_arm9_off = u32::from_le_bytes(card.rom[0x20..0x24].try_into().unwrap()) as usize;
+        assert!(new_arm9_off >= 0x1_0000);
+        assert_eq!(new_arm9_off & 0xFFF, 0);
+        assert_eq!(&card.rom[new_arm9_off..new_arm9_off + 4], &0xE321_F0DFu32.to_le_bytes());
+        assert_eq!(
+            &card.rom[new_arm9_off + 0x8FFC..new_arm9_off + 0x9000],
+            &0xCAFE_BABEu32.to_le_bytes()
+        );
+        // ARM7 and original offsets remain intact
+        assert_eq!(u32::from_le_bytes(card.rom[0x30..0x34].try_into().unwrap()), 0xD000);
+        assert_eq!(&card.rom[0xE000..0xE004], &0x1357_2468u32.to_le_bytes());
+        // Header CRC, rom_used, and capacity updated
+        let rom_used = u32::from_le_bytes(card.rom[0x80..0x84].try_into().unwrap()) as usize;
+        assert_eq!(rom_used, card.rom.len());
+        assert_eq!(card.rom.len() & 0x1FF, 0);
+        assert!((0x2_0000usize << card.rom[0x14]) >= card.rom.len());
+        let expected_crc = nds_crc16(&card.rom[0x00..0x15E]);
+        assert_eq!(u16::from_le_bytes(card.rom[0x15E..0x160].try_into().unwrap()), expected_crc);
+    }
+
+    #[test]
+    fn leaves_encrypted_and_decrypted_retail_roms_unrelocated() {
+        let bios7 = make_fake_bios7();
+
+        // Decrypted retail dump (0xE7FFDEFF) gets re-encrypted, not relocated.
+        let mut decrypted = vec![0u8; 0x1_0000];
+        decrypted[0x0C..0x10].copy_from_slice(b"TEST");
+        decrypted[0x20..0x24].copy_from_slice(&0x4000u32.to_le_bytes());
+        decrypted[0x2C..0x30].copy_from_slice(&0x2000u32.to_le_bytes());
+        decrypted[0x4000..0x4004].copy_from_slice(&[0xFF, 0xDE, 0xFF, 0xE7]);
+        let mut card = Slot1Card::from_rom(decrypted);
+        card.init_key1(&bios7);
+        assert_eq!(u32::from_le_bytes(card.rom[0x20..0x24].try_into().unwrap()), 0x4000);
+        assert_eq!(card.rom.len(), 0x1_0000);
+        assert!(Slot1Card::has_valid_encry_obj(&card.rom, u32::from_le_bytes(*b"TEST"), &bios7));
+
+        // Already-encrypted retail ROM is untouched and not relocated.
+        let encrypted_rom = card.rom.clone();
+        let mut card2 = Slot1Card::from_rom(encrypted_rom.clone());
+        card2.init_key1(&bios7);
+        assert_eq!(card2.rom, encrypted_rom);
+    }
+
+    #[test]
+    fn relocates_tiny_homebrew_arm9_and_arm7_and_skips_direct_boot() {
+        let bios7 = make_fake_bios7();
+        let mut rom = vec![0u8; 0x2000];
+        rom[0x0C..0x10].copy_from_slice(b"TINY");
+        rom[0x20..0x24].copy_from_slice(&0x200u32.to_le_bytes());
+        rom[0x2C..0x30].copy_from_slice(&0x200u32.to_le_bytes());
+        rom[0x30..0x34].copy_from_slice(&0x400u32.to_le_bytes());
+        rom[0x3C..0x40].copy_from_slice(&0x100u32.to_le_bytes());
+        rom[0x200..0x204].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        rom[0x400..0x404].copy_from_slice(&0x5566_7788u32.to_le_bytes());
+
+        // Direct boot (KEY2) skips relocation
+        let mut direct = Slot1Card::from_rom(rom.clone());
+        direct.mode = CardMode::Key2;
+        direct.init_key1(&bios7);
+        assert_eq!(direct.rom.len(), 0x2000);
+        assert_eq!(u32::from_le_bytes(direct.rom[0x20..0x24].try_into().unwrap()), 0x200);
+
+        // BIOS boot relocates both ARM9 and ARM7 past 0x8000
+        let mut bios_card = Slot1Card::from_rom(rom);
+        bios_card.init_key1(&bios7);
+        let a9 = u32::from_le_bytes(bios_card.rom[0x20..0x24].try_into().unwrap()) as usize;
+        let a7 = u32::from_le_bytes(bios_card.rom[0x30..0x34].try_into().unwrap()) as usize;
+        assert!(a9 >= 0x8000);
+        assert!(a7 >= 0x8000 && a7 != a9);
+        assert_eq!(&bios_card.rom[a9..a9 + 4], &0x1122_3344u32.to_le_bytes());
+        assert_eq!(&bios_card.rom[a7..a7 + 4], &0x5566_7788u32.to_le_bytes());
     }
 }

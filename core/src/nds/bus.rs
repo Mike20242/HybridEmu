@@ -116,6 +116,9 @@ pub struct Bus {
     pub arm7_last_bios_opcode: u32,
     pub arm7_pc_in_bios: bool,
     pub frame_count: u64,
+    /// Monotonically incremented whenever observable memory, I/O, input, or
+    /// side-effecting peripheral state changes (used by dynamic idle-loop detection).
+    pub state_gen: u64,
 }
 
 impl Bus {
@@ -179,10 +182,17 @@ impl Bus {
             arm7_last_bios_opcode: 0,
             arm7_pc_in_bios: true,
             frame_count: 0,
+            state_gen: 0,
         }
     }
 
+    #[inline(always)]
+    pub fn bump_state_gen(&mut self) {
+        self.state_gen = self.state_gen.wrapping_add(1);
+    }
+
     pub fn set_touch(&mut self, down: bool, x: u8, y: u8) {
+        self.bump_state_gen();
         self.spi.set_touch(down, x, y);
         if down {
             self.extkeyin &= !(1 << 6);
@@ -192,6 +202,7 @@ impl Bus {
     }
 
     pub fn set_keys(&mut self, mask: u16) {
+        self.bump_state_gen();
         // mask bits: 0=A, 1=B, 2=Sel, 3=Start, 4=R, 5=L, 6=Up, 7=Down, 8=Right?, wait standard GBA order:
         // 0=A,1=B,2=Select,3=Start,4=Right,5=Left,6=Up,7=Down,8=R,9=L,10=X,11=Y
         self.keyinput = (!mask) & 0x03FF;
@@ -744,6 +755,7 @@ impl Bus {
     }
 
     pub fn write8_9(&mut self, addr: u32, val: u8) {
+        self.bump_state_gen();
         if self.is_dtcm_data(addr) {
             self.dtcm[((addr - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 1)] = val;
             return;
@@ -763,6 +775,7 @@ impl Bus {
     }
 
     pub fn write16_9(&mut self, addr: u32, val: u16) {
+        self.bump_state_gen();
         let a = addr & !1;
         if self.is_dtcm_data(a) {
             let o = ((a - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 1);
@@ -818,6 +831,7 @@ impl Bus {
     }
 
     pub fn write32_9(&mut self, addr: u32, val: u32) {
+        self.bump_state_gen();
         let a = addr & !3;
         if self.is_dtcm_data(a) {
             let o = ((a - self.cp15.dtcm_base) as usize) & (DTCM_SIZE - 1);
@@ -976,6 +990,7 @@ impl Bus {
     }
 
     pub fn write8_7(&mut self, addr: u32, val: u8) {
+        self.bump_state_gen();
         match addr >> 24 {
             0x02 => self.main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)] = val,
             0x03 => {
@@ -993,6 +1008,7 @@ impl Bus {
     }
 
     pub fn write16_7(&mut self, addr: u32, val: u16) {
+        self.bump_state_gen();
         let a = addr & !1;
         match a >> 24 {
             0x02 => {
@@ -1020,6 +1036,7 @@ impl Bus {
     }
 
     pub fn write32_7(&mut self, addr: u32, val: u32) {
+        self.bump_state_gen();
         let a = addr & !3;
         match a >> 24 {
             0x02 => {
@@ -1053,9 +1070,13 @@ impl Bus {
         match off {
             0x004 => (self.dispstat9 as u32) | ((self.vcount as u32) << 16),
             0x000..=0x05F | 0x064..=0x06F => self.gpu_a.read32(off),
-            0x060 => self.gpu3d.read32(0x060),
+            0x060 => {
+                self.bump_state_gen();
+                self.gpu3d.read32(0x060)
+            }
             0x0B0..=0x0EF => self.dma9.read32(off),
             0x100..=0x10F => {
+                self.bump_state_gen();
                 let idx = ((off - 0x100) / 4) as usize;
                 (self.timers9.read16(idx, 0) as u32) | ((self.timers9.read16(idx, 1) as u32) << 16)
             }
@@ -1083,12 +1104,19 @@ impl Bus {
                     | ((self.wram_cnt as u32) << 24)
             }
             0x248 => (self.vram_cnt[7] as u32) | ((self.vram_cnt[8] as u32) << 8),
-            0x280..=0x2BF => self.math.read32(off),
+            0x280..=0x2BF => {
+                self.bump_state_gen();
+                self.math.read32(off)
+            }
             0x300 => self.postflg9 as u32,
             0x304 => self.powcnt1 as u32,
-            0x600..=0x6A3 => self.gpu3d.read32(off),
+            0x600..=0x6A3 => {
+                self.bump_state_gen();
+                self.gpu3d.read32(off)
+            }
             0x1000..=0x106F => self.gpu_b.read32(off - 0x1000),
             0x10_0000 => {
+                self.bump_state_gen();
                 let (word, other_irq) = self.ipc.recv_fifo(0);
                 self.if7 |= other_irq;
                 if other_irq != 0 {
@@ -1096,7 +1124,10 @@ impl Bus {
                 }
                 word
             }
-            0x10_0010 => self.read_gamecard_data(true), // No game card
+            0x10_0010 => {
+                self.bump_state_gen();
+                self.read_gamecard_data(true)
+            } // No game card
             _ => 0,
         }
     }
@@ -1248,8 +1279,14 @@ impl Bus {
     // --- ARM7 IO ---
     fn io_read8_7(&mut self, off: u32) -> u8 {
         match off {
-            0x138 => self.rtc.read(),
-            0x1C2 => self.spi.data,
+            0x138 => {
+                self.bump_state_gen();
+                self.rtc.read()
+            }
+            0x1C2 => {
+                self.bump_state_gen();
+                self.spi.data
+            }
             0x240 => {
                 let mut stat = 0u8;
                 if Self::vram_matches(self.vram_cnt[2], 2) {
@@ -1277,17 +1314,29 @@ impl Bus {
             0x130 => self.keyinput,
             0x132 => self.keycnt,
             0x136 => self.extkeyin,
-            0x138 => self.rtc.read() as u16,
+            0x138 => {
+                self.bump_state_gen();
+                self.rtc.read() as u16
+            }
             0x180 => self.ipc.read_sync(1),
             0x184 => self.ipc.read_fifo_cnt(1),
-            0x1C0 => self.spi.read_cnt(),
-            0x1C2 => self.spi.data as u16,
+            0x1C0 => {
+                self.bump_state_gen();
+                self.spi.read_cnt()
+            }
+            0x1C2 => {
+                self.bump_state_gen();
+                self.spi.data as u16
+            }
             0x204 => self.exmem_stat,
             0x240 => (self.io_read8_7(0x240) as u16) | ((self.wram_cnt as u16) << 8),
             0x300 => self.postflg7 as u16,
             0x304 => self.powcnt2,
             0x308 => self.biosprot,
-            0x80_0000..=0x80_FFFF => self.wifi.read16(off - 0x80_0000),
+            0x80_0000..=0x80_FFFF => {
+                self.bump_state_gen();
+                self.wifi.read16(off - 0x80_0000)
+            }
             _ => {
                 let w = self.io_read32_7(off & !3);
                 (w >> ((off & 2) * 8)) as u16
@@ -1300,19 +1349,26 @@ impl Bus {
             0x004 => (self.dispstat7 as u32) | ((self.vcount as u32) << 16),
             0x0B0..=0x0DF => self.dma7.read32(off),
             0x100..=0x10F => {
+                self.bump_state_gen();
                 let idx = ((off - 0x100) / 4) as usize;
                 (self.timers7.read16(idx, 0) as u32) | ((self.timers7.read16(idx, 1) as u32) << 16)
             }
             0x130 => (self.keyinput as u32) | ((self.keycnt as u32) << 16),
             0x134 => (self.extkeyin as u32) << 16,
-            0x138 => self.rtc.read() as u32,
+            0x138 => {
+                self.bump_state_gen();
+                self.rtc.read() as u32
+            }
             0x180 => self.ipc.read_sync(1) as u32,
             0x184 => self.ipc.read_fifo_cnt(1) as u32,
             0x1A0 => (self.auxspicnt as u32) | ((self.auxspidata as u32) << 16),
             0x1A4 => self.romctrl,
             0x1A8 => self.read_card_cmd_word(0),
             0x1AC => self.read_card_cmd_word(4),
-            0x1C0 => (self.spi.read_cnt() as u32) | ((self.spi.data as u32) << 16),
+            0x1C0 => {
+                self.bump_state_gen();
+                (self.spi.read_cnt() as u32) | ((self.spi.data as u32) << 16)
+            }
             0x204 => self.exmem_stat as u32,
             0x208 => self.ime7,
             0x210 => self.ie7,
@@ -1323,11 +1379,13 @@ impl Bus {
             0x308 => self.biosprot as u32,
             0x400..=0x51C => self.spu.read32(off - 0x400),
             0x80_0000..=0x80_FFFF => {
+                self.bump_state_gen();
                 let lo = self.wifi.read16(off - 0x80_0000) as u32;
                 let hi = self.wifi.read16(off - 0x80_0000 + 2) as u32;
                 lo | (hi << 16)
             }
             0x10_0000 => {
+                self.bump_state_gen();
                 let (word, other_irq) = self.ipc.recv_fifo(1);
                 self.if9 |= other_irq;
                 if other_irq != 0 {
@@ -1335,7 +1393,10 @@ impl Bus {
                 }
                 word
             }
-            0x10_0010 => self.read_gamecard_data(false),
+            0x10_0010 => {
+                self.bump_state_gen();
+                self.read_gamecard_data(false)
+            }
             _ => 0,
         }
     }
@@ -1821,8 +1882,11 @@ impl Bus {
                 }
             },
         );
-        for &(addr, val) in &cap_writes[..cap_len] {
-            main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)] = val;
+        if cap_len > 0 {
+            for &(addr, val) in &cap_writes[..cap_len] {
+                main_ram[(addr as usize) & (MAIN_RAM_SIZE - 1)] = val;
+            }
+            self.bump_state_gen();
         }
     }
 

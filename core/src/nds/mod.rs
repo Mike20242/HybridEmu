@@ -45,10 +45,14 @@ impl Nds {
 
     pub fn set_touch(&mut self, down: bool, x: u8, y: u8) {
         self.bus.set_touch(down, x, y);
+        self.arm9.wake_idle();
+        self.arm7.wake_idle();
     }
 
     pub fn set_keys(&mut self, mask: u16) {
         self.bus.set_keys(mask);
+        self.arm9.wake_idle();
+        self.arm7.wake_idle();
     }
 
     pub fn set_rtc_utc_offset_secs(&mut self, offset_secs: i64) {
@@ -127,8 +131,8 @@ impl Nds {
 
         // Mount ROM in Slot-1 (in KEY2 ready mode for direct boot) so 0xB7 reads work seamlessly
         let mut card = slot1::Slot1Card::from_rom(rom);
-        card.init_key1(&self.bus.bios7);
         card.mode = slot1::CardMode::Key2;
+        card.init_key1(&self.bus.bios7);
         self.bus.slot1 = Some(card);
         self.bus.sd = Some(sdcard::SdCard::placeholder());
         self.bus.postflg9 = 1;
@@ -233,9 +237,11 @@ impl Nds {
                 self.bus.dispstat7 &= !1;
             }
 
-            // Clear HBlank flag for start of scanline
+            // Clear HBlank flag for start of scanline (VCOUNT/DISPSTAT changed -> wake idle loops)
             self.bus.dispstat9 &= !2;
             self.bus.dispstat7 &= !2;
+            self.arm9.wake_idle();
+            self.arm7.wake_idle();
 
             self.run_arm7_cycles(HDRAW_ARM7_CYCLES);
 
@@ -243,9 +249,11 @@ impl Nds {
                 self.bus.render_scanline(line as usize);
             }
 
-            // Enter HBlank
+            // Enter HBlank (DISPSTAT changed -> wake idle loops)
             self.bus.dispstat9 |= 2;
             self.bus.dispstat7 |= 2;
+            self.arm9.wake_idle();
+            self.arm7.wake_idle();
             if (self.bus.dispstat9 & (1 << 4)) != 0 {
                 self.bus.if9 |= 2;
                 self.bus.halt9 = false;
@@ -309,9 +317,13 @@ impl Nds {
                 if self.bus.halt9 {
                     if (self.bus.ie9 & self.bus.if9) != 0 {
                         self.bus.halt9 = false;
+                        self.arm9.wake_idle();
                     } else {
                         break;
                     }
+                }
+                if self.arm9.is_idle_sleeping(&mut self.bus) {
+                    break;
                 }
                 let used = self.arm9.step(&mut self.bus);
                 c9 = c9.saturating_sub(used);
@@ -322,9 +334,13 @@ impl Nds {
                 if self.bus.halt7 {
                     if (self.bus.ie7 & self.bus.if7) != 0 {
                         self.bus.halt7 = false;
+                        self.arm7.wake_idle();
                     } else {
                         break;
                     }
+                }
+                if self.arm7.is_idle_sleeping(&mut self.bus) {
+                    break;
                 }
                 let used = self.arm7.step(&mut self.bus);
                 c7 = c7.saturating_sub(used);
