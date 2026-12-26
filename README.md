@@ -5,32 +5,31 @@ in pure Rust.
 
 ## Current status
 
-* **Startup & UI**: adaptive Android launcher icon, Rust-rendered startup
-  animation with synthesized stereo chime (tap to skip), immersive fullscreen UI
-  (hidden status and navigation bars), modern dark-slate main screen and
-  settings screen, and a responsive charcoal Nintendo DS Lite clamshell layout
-  that adapts to full portrait phone resolution as well as classic landscape
-  proportions, with multi-touch support (`D-Pad`, `X`/`Y`/`A`/`B`, `L`/`R`,
-  `START`/`SELECT`, and bottom touch screen).
+* **Startup & UI**: portrait-only Android app with adaptive launcher icon,
+  Rust-rendered startup animation with synthesized stereo chime (tap to skip),
+  immersive fullscreen UI, modern dark-slate main screen, dedicated **Library**
+  screen (folder icon) and **Settings** screen, a charcoal Nintendo DS Lite
+  clamshell layout for **DS Mode**, and a Cobalt Blue Game Boy Advance SP
+  clamshell layout for **Game Boy Advance**, with multi-touch controls.
 * **BIOS import & extraction (in Settings)**: validates and extracts
   user-provided `DS.zip` directly into `HybridEmu/` (no subfolder) in both app
   storage and your selected phone `/HybridEmu/` folder, plus optional
   `gba_bios.bin`.
-* **Nintendo DS BIOS boot**: pure-Rust ARM946E-S, ARM7TDMI, CP15 TCM, memory
+* **DS Mode**: pure-Rust ARM946E-S, ARM7TDMI, CP15 TCM, memory
   and VRAM bank mapper, IPC, DMA, timers, hardware math, device-local-time RTC,
   SPI (PMIC / firmware flash with writes / touchscreen calibration), 16-channel
   SPU audio mixer with hardware sound capture (`AudioTrack` at 32,728 Hz stereo),
-  and dual 2D graphics engines boot into the real DS BIOS/firmware menu.
-* **GBA Mode & 64 MiB GBA Video**: insert GBA ROMs up to 64 MiB (including
-  Matrix-mapped GBA Video cartridges) via **Insert GBA** and launch them through
-  **Start GBA game.** inside the DS menu. Plays the optional GBA BIOS followed
-  by the ROM, honors the DS firmware GBA screen setting (top or touch screen),
-  and outputs stereo audio combining PSG Channels 1–4 and Direct Sound FIFO A/B
-  (with DMA1/DMA2 refills driven by Timer 0/1 overflows).
-* **Main screen & Settings**: main screen focuses on **Boot into BIOS**,
-  Slot-2 GBA cartridge controls (**Insert GBA** / **Eject**), **Import DS ROM**
-  (coming soon), and quick access to **Settings** (where BIOS files, phone
-  storage folder selection, touch button skin, and display filter live).
+  and dual 2D graphics engines boot into the real DS firmware menu.
+* **Game Boy Advance (GBA SP) & 64 MiB GBA Video**: boot straight into
+  `gba_bios.bin` from the **Game Boy Advance** section on the main screen (with
+  or without an inserted cartridge) inside a Cobalt Blue GBA SP shell, or launch
+  inserted GBA ROMs up to 64 MiB (including Matrix-mapped GBA Video cartridges)
+  through **Start GBA game.** inside DS Mode.
+* **Main screen, Library & Settings**: main screen houses **DS Mode** (**Boot
+  into BIOS**), **Game Boy Advance** (**Boot into BIOS**), and Slot-2
+  cartridge status, with header icons for **Library** (folder icon: DS ROM
+  import placeholder, Slot-2 GBA cartridge management, settings shortcut) and
+  **Settings** (BIOS files, storage folder, button skin, display filter).
 * **Deferred**: DS ROM importing/loading, full PictoChat wireless peer room
   joining, 3D rasterization, and local multiplayer.
 

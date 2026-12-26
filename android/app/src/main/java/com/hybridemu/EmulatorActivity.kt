@@ -37,10 +37,12 @@ class EmulatorActivity : Activity() {
     @Volatile private var running = false
     private var emuThread: Thread? = null
     private var audioTrack: AudioTrack? = null
-    private lateinit var shellView: DsLiteShellView
+    private var dsShellView: DsLiteShellView? = null
+    private var gbaShellView: GbaSpShellView? = null
     private lateinit var fpsLabel: TextView
     private var displayFilter: Int = 0
     private var buttonSkin: Int = 0
+    private var standaloneGba: Boolean = false
     private var gbaCartPath: String = ""
     @Volatile private var keyMask: Int = 0
     @Volatile private var touchDown: Boolean = false
@@ -59,11 +61,16 @@ class EmulatorActivity : Activity() {
         )
         displayFilter = intent.getIntExtra(EXTRA_DISPLAY_FILTER, 0)
         buttonSkin = intent.getIntExtra(EXTRA_BUTTON_SKIN, 0)
+        standaloneGba = intent.getBooleanExtra(EXTRA_STANDALONE_GBA, false)
 
         buildUi()
         hideSystemBars()
 
-        nativeHandle = nativeCreate(dsZipPath, gbaBiosPath, utcOffsetSecs)
+        nativeHandle = if (standaloneGba) {
+            nativeCreateGba(gbaBiosPath, gbaCartPath)
+        } else {
+            nativeCreate(dsZipPath, gbaBiosPath, utcOffsetSecs)
+        }
         if (nativeHandle == 0L) {
             val err = nativeLastError().ifEmpty { "Failed to load BIOS files." }
             Toast.makeText(this, err, Toast.LENGTH_LONG).show()
@@ -71,8 +78,10 @@ class EmulatorActivity : Activity() {
             return
         }
 
-        if (gbaCartPath.isNotEmpty()) {
-            fpsLabel.text = "Loading GBA cartridge…"
+        if (BuildConfig.DEBUG) {
+            fpsLabel.text = if (standaloneGba) "GBA Mode • -- FPS" else "DS Mode • -- FPS"
+        } else if (gbaCartPath.isNotEmpty() && !standaloneGba) {
+            Toast.makeText(this, "Loading GBA cartridge…", Toast.LENGTH_SHORT).show()
         }
         audioTrack = createAudioTrack()
     }
@@ -194,28 +203,45 @@ class EmulatorActivity : Activity() {
     private fun buildUi() {
         val accent = accentColor()
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(17, 21, 28))
+            setBackgroundColor(if (standaloneGba) Color.rgb(12, 22, 48) else Color.rgb(17, 21, 28))
         }
 
-        shellView = DsLiteShellView(
-            context = this,
-            displayFilter = displayFilter,
-            accentColor = accent,
-            onTouchScreen = { down, x, y ->
-                touchDown = down
-                touchX = x
-                touchY = y
-            },
-            onKeysChanged = { mask ->
-                keyMask = mask
+        if (standaloneGba) {
+            val view = GbaSpShellView(
+                context = this,
+                displayFilter = displayFilter,
+                accentColor = accent,
+                onKeysChanged = { mask -> keyMask = mask }
+            ).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
             }
-        ).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            gbaShellView = view
+            root.addView(view)
+        } else {
+            val view = DsLiteShellView(
+                context = this,
+                displayFilter = displayFilter,
+                accentColor = accent,
+                onTouchScreen = { down, x, y ->
+                    touchDown = down
+                    touchX = x
+                    touchY = y
+                },
+                onKeysChanged = { mask ->
+                    keyMask = mask
+                }
+            ).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            dsShellView = view
+            root.addView(view)
         }
-        root.addView(shellView)
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -238,14 +264,36 @@ class EmulatorActivity : Activity() {
             setOnClickListener { finish() }
         }
         fpsLabel = TextView(this).apply {
-            text = "DS BIOS • -- FPS"
+            text = if (standaloneGba) "GBA Mode • -- FPS" else "DS Mode • -- FPS"
             setTextColor(accent)
-            textSize = 13f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            textSize = 12f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            gravity = Gravity.CENTER
+            background = UiTheme.cardDrawable(
+                this@EmulatorActivity,
+                999f,
+                Color.argb(185, 16, 22, 34),
+                Color.argb(160, 72, 88, 114),
+                1f
+            )
+            setPadding(
+                UiTheme.dp(this@EmulatorActivity, 12),
+                UiTheme.dp(this@EmulatorActivity, 5),
+                UiTheme.dp(this@EmulatorActivity, 12),
+                UiTheme.dp(this@EmulatorActivity, 5)
+            )
+            visibility = if (BuildConfig.DEBUG) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
         header.addView(backBtn)
+        header.addView(spacer)
         header.addView(fpsLabel)
         root.addView(header)
 
@@ -253,9 +301,9 @@ class EmulatorActivity : Activity() {
     }
 
     private fun emulationLoop() {
-        // Load Slot-2 GBA cartridge on the background thread (supports 64 MiB ROMs without ANR)
+        // Load Slot-2 GBA cartridge on the background thread when booting DS Mode
         val pendingCart = gbaCartPath
-        if (pendingCart.isNotEmpty()) {
+        if (!standaloneGba && pendingCart.isNotEmpty()) {
             gbaCartPath = ""
             val err = synchronized(frameLock) {
                 if (nativeHandle != 0L) nativeInsertGbaCart(nativeHandle, pendingCart) else ""
@@ -270,7 +318,10 @@ class EmulatorActivity : Activity() {
         val pixels = IntArray(SCREEN_W * SCREEN_H * 2)
         val audioBuf = ShortArray(4096)
         val targetFrameNs = 16_715_000L // ~59.826 Hz
+        val showTelemetry = BuildConfig.DEBUG
         var frames = 0
+        var workNsAcc = 0L
+        var smoothedFps = 0.0
         var lastFpsTime = System.nanoTime()
         var nextDeadline = lastFpsTime
 
@@ -278,18 +329,28 @@ class EmulatorActivity : Activity() {
             if (nativeHandle == 0L) break
 
             var audioSamples = 0
-            var isGba = false
+            var isGba = standaloneGba
+            val frameStartNs = if (showTelemetry) System.nanoTime() else 0L
             synchronized(frameLock) {
                 if (nativeHandle != 0L) {
-                    nativeSetTouch(nativeHandle, touchDown, touchX, touchY)
+                    if (!standaloneGba) {
+                        nativeSetTouch(nativeHandle, touchDown, touchX, touchY)
+                    }
                     nativeSetKeys(nativeHandle, keyMask)
                     nativeStepFrame(nativeHandle, pixels)
                     audioSamples = nativeDrainAudio(nativeHandle, audioBuf)
                     isGba = nativeIsGbaMode(nativeHandle)
                 }
             }
+            if (showTelemetry) {
+                workNsAcc += System.nanoTime() - frameStartNs
+            }
 
-            shellView.updatePixels(pixels)
+            if (standaloneGba) {
+                gbaShellView?.updatePixels(pixels)
+            } else {
+                dsShellView?.updatePixels(pixels)
+            }
             if (audioSamples > 0) {
                 try {
                     audioTrack?.write(audioBuf, 0, audioSamples, AudioTrack.WRITE_NON_BLOCKING)
@@ -298,14 +359,27 @@ class EmulatorActivity : Activity() {
             }
             frames++
 
-            val now = System.nanoTime()
-            if (now - lastFpsTime >= 1_000_000_000L) {
-                val fps = frames
-                frames = 0
-                lastFpsTime = now
-                val label = if (isGba) "GBA MODE" else "DS BIOS"
-                runOnUiThread {
-                    fpsLabel.text = "$label • $fps FPS"
+            if (showTelemetry) {
+                val now = System.nanoTime()
+                val elapsedNs = now - lastFpsTime
+                if (elapsedNs >= 500_000_000L) {
+                    val instantFps = frames * 1_000_000_000.0 / elapsedNs
+                    smoothedFps = if (smoothedFps == 0.0) instantFps else (smoothedFps * 0.6 + instantFps * 0.4)
+                    val avgMs = (workNsAcc / frames.coerceAtLeast(1)) / 1_000_000.0
+                    frames = 0
+                    workNsAcc = 0L
+                    lastFpsTime = now
+                    val label = if (isGba) "GBA Mode" else "DS Mode"
+                    val formatted = String.format(java.util.Locale.US, "%s • %.1f FPS • %.1f ms", label, smoothedFps, avgMs)
+                    val color = when {
+                        smoothedFps >= 55.0 -> UiTheme.ACCENT
+                        smoothedFps >= 40.0 -> UiTheme.WARN
+                        else -> UiTheme.DANGER
+                    }
+                    runOnUiThread {
+                        fpsLabel.text = formatted
+                        fpsLabel.setTextColor(color)
+                    }
                 }
             }
 
@@ -1066,6 +1140,10 @@ class EmulatorActivity : Activity() {
         gbaBiosPath: String,
         utcOffsetSecs: Int
     ): Long
+    private external fun nativeCreateGba(
+        gbaBiosPath: String,
+        gbaCartPath: String
+    ): Long
     private external fun nativeInsertGbaCart(handle: Long, romPath: String): String
     private external fun nativeIsGbaMode(handle: Long): Boolean
     private external fun nativeLastError(): String
@@ -1079,6 +1157,7 @@ class EmulatorActivity : Activity() {
         const val EXTRA_DS_ZIP_PATH = "ds_zip_path"
         const val EXTRA_GBA_BIOS_PATH = "gba_bios_path"
         const val EXTRA_GBA_CART_PATH = "gba_cart_path"
+        const val EXTRA_STANDALONE_GBA = "standalone_gba"
         const val EXTRA_UTC_OFFSET_SECS = "utc_offset_secs"
         const val EXTRA_DISPLAY_FILTER = "display_filter"
         const val EXTRA_BUTTON_SKIN = "button_skin"

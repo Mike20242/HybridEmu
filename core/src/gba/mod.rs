@@ -1,9 +1,13 @@
 pub mod apu;
 pub mod bus;
+pub mod flash;
 pub mod matrix;
 pub mod ppu;
 
+use std::path::Path;
+
 use bus::GbaBus;
+use flash::GbaSaveMemory;
 use ppu::{GBA_H, GBA_W};
 
 use crate::nds::cpu::Cpu;
@@ -24,6 +28,15 @@ pub struct Gba {
 
 impl Gba {
     pub fn new(bios: Option<Vec<u8>>, rom: Vec<u8>, gba_on_top: bool) -> Self {
+        Self::new_with_save_dir(bios, rom, gba_on_top, None)
+    }
+
+    pub fn new_with_save_dir(
+        bios: Option<Vec<u8>>,
+        rom: Vec<u8>,
+        gba_on_top: bool,
+        save_dir: Option<&Path>,
+    ) -> Self {
         let has_bios = bios.as_ref().is_some_and(|b| b.len() == 16 * 1024);
         let bios_buf = bios.filter(|b| b.len() == 16 * 1024).unwrap_or_else(|| vec![0; 16 * 1024]);
         let mut cpu = Cpu::new(false);
@@ -34,9 +47,16 @@ impl Gba {
             cpu.regs.r_irq[0] = 0x0300_7FA0;
             cpu.regs.r_svc[0] = 0x0300_7FE0;
         }
+        let mut bus = GbaBus::new(bios_buf, rom);
+        if let Some(dir) = save_dir {
+            if !bus.rom.is_empty() {
+                let name = GbaSaveMemory::save_key_from_rom(&bus.rom);
+                bus.save.attach_save_path(dir.join(format!("{name}.sav")));
+            }
+        }
         Self {
             cpu,
-            bus: GbaBus::new(bios_buf, rom),
+            bus,
             frame_count: 0,
             gba_on_top,
         }
@@ -124,6 +144,9 @@ impl Gba {
             self.run_cycles(HBLANK_CYCLES);
         }
         self.frame_count = self.frame_count.wrapping_add(1);
+        if self.bus.save.dirty && (self.frame_count % 30) == 0 {
+            let _ = self.bus.save.flush_if_dirty();
+        }
     }
 
     fn run_cycles(&mut self, mut total: u32) {
@@ -144,5 +167,11 @@ impl Gba {
             }
             self.bus.tick_timers_and_audio(chunk);
         }
+    }
+}
+
+impl Drop for Gba {
+    fn drop(&mut self) {
+        let _ = self.bus.save.flush_if_dirty();
     }
 }

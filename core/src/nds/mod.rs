@@ -7,6 +7,7 @@ pub mod gpu3d;
 pub mod ipc;
 pub mod math;
 pub mod rtc;
+pub mod slot1;
 pub mod spi;
 pub mod spu;
 pub mod timers;
@@ -54,6 +55,10 @@ impl Nds {
 
     pub fn insert_gba_cart(&mut self, rom: Option<Vec<u8>>) {
         self.bus.gba_rom = rom;
+    }
+
+    pub fn insert_slot1_card(&mut self, card: Option<slot1::Slot1Card>) {
+        self.bus.slot1 = card;
     }
 
     pub fn drain_audio(&mut self, dst: &mut [i16]) -> usize {

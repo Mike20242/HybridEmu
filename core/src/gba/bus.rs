@@ -1,4 +1,5 @@
 use crate::gba::apu::GbaApu;
+use crate::gba::flash::GbaSaveMemory;
 use crate::gba::matrix::MatrixMapper;
 use crate::gba::ppu::GbaPpu;
 use crate::nds::cpu::MemoryBus;
@@ -13,7 +14,7 @@ pub struct GbaBus {
     pub vram: Vec<u8>,
     pub oam: Vec<u8>,
     pub rom: Vec<u8>,
-    pub sram: Vec<u8>,
+    pub save: GbaSaveMemory,
     pub matrix: MatrixMapper,
 
     pub ppu: GbaPpu,
@@ -37,6 +38,7 @@ pub struct GbaBus {
 impl GbaBus {
     pub fn new(bios: Vec<u8>, rom: Vec<u8>) -> Self {
         let matrix = MatrixMapper::new(rom.len());
+        let save_type = GbaSaveMemory::detect_from_rom(&rom);
         Self {
             bios,
             ewram: vec![0; 256 * 1024],
@@ -45,7 +47,7 @@ impl GbaBus {
             vram: vec![0; 96 * 1024],
             oam: vec![0; 1024],
             rom,
-            sram: vec![0xFF; 64 * 1024],
+            save: GbaSaveMemory::new(save_type),
             matrix,
             ppu: GbaPpu::default(),
             apu: GbaApu::default(),
@@ -361,7 +363,7 @@ impl MemoryBus for GbaBus {
             0x06 => self.vram[Self::vram_off(addr)],
             0x07 => self.oam[(addr as usize) & 0x3FF],
             0x08..=0x0D => self.rom_read8(addr),
-            0x0E..=0x0F => self.sram[(addr as usize) & 0xFFFF],
+            0x0E..=0x0F => self.save.read8(addr),
             _ => 0,
         }
     }
@@ -400,7 +402,7 @@ impl MemoryBus for GbaBus {
             }
             0x08..=0x0D => self.rom_read16(a),
             0x0E..=0x0F => {
-                let v = self.sram[(a as usize) & 0xFFFF] as u16;
+                let v = self.save.read8(a) as u16;
                 v | (v << 8)
             }
             _ => 0,
@@ -478,7 +480,7 @@ impl MemoryBus for GbaBus {
                     self.vram[o + 1] = val;
                 }
             }
-            0x0E..=0x0F => self.sram[(addr as usize) & 0xFFFF] = val,
+            0x0E..=0x0F => self.save.write8(addr, val),
             _ => {}
         }
     }
@@ -523,7 +525,7 @@ impl MemoryBus for GbaBus {
                     self.matrix.write16(a & 0x3C, val);
                 }
             }
-            0x0E..=0x0F => self.sram[(a as usize) & 0xFFFF] = val as u8,
+            0x0E..=0x0F => self.save.write8(a, val as u8),
             _ => {}
         }
     }

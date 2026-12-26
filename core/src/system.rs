@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::bios::DsBiosSet;
 use crate::gba::Gba;
@@ -13,6 +13,7 @@ enum ActiveCore {
 pub struct HybridSystem {
     core: ActiveCore,
     gba_bios: Option<Vec<u8>>,
+    gba_save_dir: Option<PathBuf>,
     frame_buf: Vec<u32>,
 }
 
@@ -21,6 +22,29 @@ impl HybridSystem {
         Self {
             core: ActiveCore::Nds(Box::new(Nds::new(ds_bios))),
             gba_bios,
+            gba_save_dir: None,
+            frame_buf: vec![0u32; SCREEN_W * SCREEN_H * 2],
+        }
+    }
+
+    pub fn new_gba(gba_bios: Vec<u8>, rom: Vec<u8>) -> Self {
+        Self::new_gba_with_save_dir(gba_bios, rom, None)
+    }
+
+    pub fn new_gba_with_save_dir(
+        gba_bios: Vec<u8>,
+        rom: Vec<u8>,
+        save_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            core: ActiveCore::Gba(Box::new(Gba::new_with_save_dir(
+                Some(gba_bios),
+                rom,
+                true,
+                save_dir.as_deref(),
+            ))),
+            gba_bios: None,
+            gba_save_dir: save_dir,
             frame_buf: vec![0u32; SCREEN_W * SCREEN_H * 2],
         }
     }
@@ -45,6 +69,7 @@ impl HybridSystem {
             return Err("GBA ROM exceeds the 64 MiB maximum supported size.".to_owned());
         }
         if let ActiveCore::Nds(nds) = &mut self.core {
+            self.gba_save_dir = path.parent().map(|p| p.join("saves"));
             nds.insert_gba_cart(Some(data));
             Ok(())
         } else {
@@ -55,6 +80,13 @@ impl HybridSystem {
     pub fn insert_gba_cart(&mut self, rom: Option<Vec<u8>>) {
         if let ActiveCore::Nds(nds) = &mut self.core {
             nds.insert_gba_cart(rom);
+        }
+    }
+
+    pub fn insert_slot1_r4_from_dir(&mut self, hybrid_emu_dir: &Path) {
+        if let ActiveCore::Nds(nds) = &mut self.core {
+            let card = crate::nds::slot1::Slot1Card::load_from_hybrid_dir(hybrid_emu_dir);
+            nds.insert_slot1_card(Some(card));
         }
     }
 
@@ -93,7 +125,12 @@ impl HybridSystem {
 
         if let Some((rom, gba_on_top)) = switch_to_gba {
             let bios = self.gba_bios.clone();
-            self.core = ActiveCore::Gba(Box::new(Gba::new(bios, rom, gba_on_top)));
+            self.core = ActiveCore::Gba(Box::new(Gba::new_with_save_dir(
+                bios,
+                rom,
+                gba_on_top,
+                self.gba_save_dir.as_deref(),
+            )));
         }
     }
 

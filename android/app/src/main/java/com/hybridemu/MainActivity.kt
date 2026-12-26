@@ -6,8 +6,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -31,18 +33,25 @@ import java.util.TimeZone
 class MainActivity : Activity() {
     private lateinit var preferences: SharedPreferences
 
-    private lateinit var heroStatusPill: TextView
-    private lateinit var heroSubtitle: TextView
-    private lateinit var bootBiosButton: TextView
-    private lateinit var setupBiosLink: TextView
-    private lateinit var heroBadgeView: DualScreenIconView
+    // DS Mode card
+    private lateinit var dsStatusPill: TextView
+    private lateinit var dsSubtitle: TextView
+    private lateinit var bootDsButton: TextView
+    private lateinit var setupDsLink: TextView
+    private lateinit var dsBadgeView: DualScreenIconView
 
-    private lateinit var cartPill: TextView
-    private lateinit var cartNameText: TextView
-    private lateinit var insertCartButton: TextView
-    private lateinit var ejectCartButton: TextView
+    // Game Boy Advance (SP) card
+    private lateinit var gbaStatusPill: TextView
+    private lateinit var gbaSubtitle: TextView
+    private lateinit var bootGbaButton: TextView
+    private lateinit var setupGbaLink: TextView
+    private lateinit var gbaBadgeView: GbaSpIconView
 
-    private lateinit var settingsSummaryText: TextView
+    // Slot-2 Cartridge card (manual GBA ROM insert / eject only)
+    private lateinit var cartStrip: LinearLayout
+    private lateinit var cartStripPill: TextView
+    private lateinit var cartStripTitle: TextView
+    private lateinit var ejectCartBtn: TextView
 
     private val biosDirectory by lazy { File(filesDir, "HybridEmu") }
     private val slot2File by lazy { File(biosDirectory, "slot2.gba") }
@@ -75,12 +84,12 @@ class MainActivity : Activity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, UiTheme.dp(this@MainActivity, 28), pad, UiTheme.dp(this@MainActivity, 28))
+            setPadding(pad, UiTheme.dp(this@MainActivity, 28), pad, UiTheme.dp(this@MainActivity, 24))
         }
         root.addView(content)
         setContentView(root)
 
-        // Top Bar
+        // Top Bar: Title + DS Library (Folder) + Settings (Gear)
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -101,131 +110,110 @@ class MainActivity : Activity() {
             letterSpacing = -0.025f
         })
         titleCol.addView(TextView(this).apply {
-            text = "Nintendo DS & GBA Emulator"
-            textSize = 13.5f
+            text = "Nintendo DS & Game Boy Advance"
+            textSize = 13f
             setTextColor(UiTheme.TEXT_SECONDARY)
         })
-        val settingsButton = ImageButton(this).apply {
-            setImageResource(R.drawable.ic_settings_gear)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            contentDescription = "Settings"
-            background = UiTheme.rippleCard(
-                this@MainActivity,
-                999f,
-                UiTheme.SURFACE,
-                UiTheme.BORDER,
-                1f
-            )
-            layoutParams = LinearLayout.LayoutParams(
-                UiTheme.dp(this@MainActivity, 46),
-                UiTheme.dp(this@MainActivity, 46)
-            )
-            setPadding(
-                UiTheme.dp(this@MainActivity, 11),
-                UiTheme.dp(this@MainActivity, 11),
-                UiTheme.dp(this@MainActivity, 11),
-                UiTheme.dp(this@MainActivity, 11)
-            )
-            setOnClickListener { openSettings() }
+
+        val libraryButton = makeHeaderIconButton(R.drawable.ic_folder, "DS Library") { openLibrary() }
+        val settingsButton = makeHeaderIconButton(R.drawable.ic_settings_gear, "Settings") { openSettings() }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = UiTheme.dp(this@MainActivity, 10)
         }
         headerRow.addView(titleCol)
+        headerRow.addView(libraryButton)
         headerRow.addView(settingsButton)
         content.addView(headerRow)
 
-        // Hero Console Card
-        val heroCard = makeCard(
-            paddingH = 20,
-            paddingV = 20,
-            bottomMargin = 16
-        )
-        val heroTopRow = LinearLayout(this).apply {
+        // 1. DS Mode Card (with R4 Slot-1 indicator)
+        val dsCard = makeCard(UiTheme.SURFACE, UiTheme.BORDER, 16)
+        val dsTopRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        heroStatusPill = UiTheme.makePill(
-            this,
-            "CHECKING",
-            UiTheme.TEXT_SECONDARY,
-            UiTheme.NEUTRAL_BG,
-            UiTheme.NEUTRAL_BORDER
+        dsStatusPill = UiTheme.makePill(this, "CHECKING", UiTheme.TEXT_SECONDARY, UiTheme.NEUTRAL_BG, UiTheme.NEUTRAL_BORDER)
+        dsTopRow.addView(dsStatusPill)
+        dsTopRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        dsTopRow.addView(
+            UiTheme.makePill(
+                this,
+                "R4 CARD",
+                UiTheme.WARN,
+                UiTheme.WARN_BG,
+                UiTheme.WARN_BORDER
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = UiTheme.dp(this@MainActivity, 6) }
+            }
         )
-        heroTopRow.addView(heroStatusPill)
-        heroTopRow.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        })
-        heroTopRow.addView(UiTheme.makePill(
-            this,
-            "DS • GBA",
-            UiTheme.TEXT_SECONDARY,
-            UiTheme.NEUTRAL_BG,
-            UiTheme.NEUTRAL_BORDER
-        ))
-        heroCard.addView(heroTopRow)
+        dsTopRow.addView(UiTheme.makePill(this, "DS MODE", UiTheme.TEXT_SECONDARY, UiTheme.NEUTRAL_BG, UiTheme.NEUTRAL_BORDER))
+        dsCard.addView(dsTopRow)
 
-        val heroMiddle = LinearLayout(this).apply {
+        val dsMid = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = UiTheme.dp(this@MainActivity, 18)
-                bottomMargin = UiTheme.dp(this@MainActivity, 20)
+                topMargin = UiTheme.dp(this@MainActivity, 16)
+                bottomMargin = UiTheme.dp(this@MainActivity, 18)
             }
         }
-        heroBadgeView = DualScreenIconView(this).apply {
+        dsBadgeView = DualScreenIconView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                UiTheme.dp(this@MainActivity, 68),
-                UiTheme.dp(this@MainActivity, 68)
+                UiTheme.dp(this@MainActivity, 66),
+                UiTheme.dp(this@MainActivity, 66)
             )
         }
-        val heroTextCol = LinearLayout(this).apply {
+        val dsTextCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = UiTheme.dp(this@MainActivity, 16)
             }
         }
-        heroTextCol.addView(TextView(this).apply {
-            text = "Nintendo DS"
-            textSize = 21f
+        dsTextCol.addView(TextView(this).apply {
+            text = "DS Mode"
+            textSize = 20f
             setTextColor(UiTheme.TEXT_PRIMARY)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             letterSpacing = -0.01f
         })
-        heroSubtitle = TextView(this).apply {
-            text = "Boot into the DS firmware menu"
-            textSize = 13.5f
+        dsSubtitle = TextView(this).apply {
+            text = "Boot into DS Mode with the R4 Card inserted"
+            textSize = 13f
             setTextColor(UiTheme.TEXT_SECONDARY)
             setLineSpacing(UiTheme.dpf(this@MainActivity, 2f), 1f)
             setPadding(0, UiTheme.dp(this@MainActivity, 3), 0, 0)
         }
-        heroTextCol.addView(heroSubtitle)
-        heroMiddle.addView(heroBadgeView)
-        heroMiddle.addView(heroTextCol)
-        heroCard.addView(heroMiddle)
+        dsTextCol.addView(dsSubtitle)
+        dsMid.addView(dsBadgeView)
+        dsMid.addView(dsTextCol)
+        dsCard.addView(dsMid)
 
-        bootBiosButton = UiTheme.makeActionButton(
+        bootDsButton = UiTheme.makeActionButton(
             context = this,
             label = "Boot into BIOS",
             fillColor = UiTheme.ACCENT,
             textColor = UiTheme.ACCENT_DARK,
-            heightDp = 52,
-            onClick = ::bootIntoBios
+            heightDp = 50,
+            onClick = ::bootIntoDsMode
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        heroCard.addView(bootBiosButton)
+        dsCard.addView(bootDsButton)
 
-        setupBiosLink = UiTheme.makeActionButton(
+        setupDsLink = UiTheme.makeActionButton(
             context = this,
-            label = "Import BIOS in Settings →",
+            label = "Import DS.zip in Settings →",
             fillColor = UiTheme.WARN_BG,
             textColor = UiTheme.WARN,
             strokeColor = UiTheme.WARN_BORDER,
-            heightDp = 44,
+            heightDp = 42,
             onClick = ::openSettings
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -234,185 +222,204 @@ class MainActivity : Activity() {
             ).apply { topMargin = UiTheme.dp(this@MainActivity, 10) }
             visibility = View.GONE
         }
-        heroCard.addView(setupBiosLink)
-        content.addView(heroCard)
+        dsCard.addView(setupDsLink)
+        content.addView(dsCard)
 
-        // Slot-2 Cartridge Card
-        val cartCard = makeCard(paddingH = 18, paddingV = 18, bottomMargin = 16)
-        val cartHeader = LinearLayout(this).apply {
+        // 2. Game Boy Advance (SP) Card — Cobalt Blue theme matching the GBA SP photo
+        val gbaCardBg = Color.parseColor("#112042")
+        val gbaCardBorder = Color.parseColor("#284FA0")
+        val gbaCard = makeCard(gbaCardBg, gbaCardBorder, 16)
+        val gbaTopRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        cartHeader.addView(UiTheme.makeMicroLabel(this, "Slot-2 Cartridge").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        cartPill = UiTheme.makePill(
+        gbaStatusPill = UiTheme.makePill(this, "CHECKING", UiTheme.TEXT_SECONDARY, UiTheme.NEUTRAL_BG, UiTheme.NEUTRAL_BORDER)
+        gbaTopRow.addView(gbaStatusPill)
+        gbaTopRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        gbaTopRow.addView(UiTheme.makePill(
             this,
-            "EMPTY",
-            UiTheme.TEXT_SECONDARY,
-            UiTheme.NEUTRAL_BG,
-            UiTheme.NEUTRAL_BORDER
-        )
-        cartHeader.addView(cartPill)
-        cartCard.addView(cartHeader)
+            "GBA SP",
+            Color.parseColor("#9CC0FF"),
+            Color.parseColor("#1A3570"),
+            Color.parseColor("#3565C7")
+        ))
+        gbaCard.addView(gbaTopRow)
 
-        cartNameText = TextView(this).apply {
-            text = "No GBA cartridge inserted"
-            textSize = 16f
+        val gbaMid = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = UiTheme.dp(this@MainActivity, 16)
+                bottomMargin = UiTheme.dp(this@MainActivity, 18)
+            }
+        }
+        gbaBadgeView = GbaSpIconView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                UiTheme.dp(this@MainActivity, 66),
+                UiTheme.dp(this@MainActivity, 66)
+            )
+        }
+        val gbaTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = UiTheme.dp(this@MainActivity, 16)
+            }
+        }
+        gbaTextCol.addView(TextView(this).apply {
+            text = "Game Boy Advance"
+            textSize = 20f
+            setTextColor(UiTheme.TEXT_PRIMARY)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            letterSpacing = -0.01f
+        })
+        gbaSubtitle = TextView(this).apply {
+            text = "Boot into the GBA BIOS inside a Cobalt Blue SP shell"
+            textSize = 13f
+            setTextColor(Color.parseColor("#A8BBE0"))
+            setLineSpacing(UiTheme.dpf(this@MainActivity, 2f), 1f)
+            setPadding(0, UiTheme.dp(this@MainActivity, 3), 0, 0)
+        }
+        gbaTextCol.addView(gbaSubtitle)
+        gbaMid.addView(gbaBadgeView)
+        gbaMid.addView(gbaTextCol)
+        gbaCard.addView(gbaMid)
+
+        bootGbaButton = UiTheme.makeActionButton(
+            context = this,
+            label = "Boot into BIOS",
+            fillColor = Color.parseColor("#2B63D9"),
+            textColor = Color.WHITE,
+            heightDp = 50,
+            onClick = ::bootIntoGbaBios
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        gbaCard.addView(bootGbaButton)
+
+        setupGbaLink = UiTheme.makeActionButton(
+            context = this,
+            label = "Import gba_bios.bin in Settings →",
+            fillColor = UiTheme.WARN_BG,
+            textColor = UiTheme.WARN,
+            strokeColor = UiTheme.WARN_BORDER,
+            heightDp = 42,
+            onClick = ::openSettings
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiTheme.dp(this@MainActivity, 10) }
+            visibility = View.GONE
+        }
+        gbaCard.addView(setupGbaLink)
+        content.addView(gbaCard)
+
+        // 3. Slot-2 Cartridge section — tapping opens the GBA ROM picker directly
+        cartStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            background = UiTheme.rippleCard(this@MainActivity, 18f, UiTheme.SURFACE, UiTheme.BORDER, 1f)
+            setPadding(
+                UiTheme.dp(this@MainActivity, 16),
+                UiTheme.dp(this@MainActivity, 14),
+                UiTheme.dp(this@MainActivity, 14),
+                UiTheme.dp(this@MainActivity, 14)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { openGbaPicker() }
+        }
+        val stripTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = UiTheme.dp(this@MainActivity, 10)
+            }
+        }
+        stripTextCol.addView(UiTheme.makeMicroLabel(this, "Slot-2 Cartridge", UiTheme.TEXT_MUTED))
+        cartStripTitle = TextView(this).apply {
+            text = "Tap to insert a GBA ROM"
+            textSize = 14f
             setTextColor(UiTheme.TEXT_PRIMARY)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
-            setPadding(0, UiTheme.dp(this@MainActivity, 10), 0, UiTheme.dp(this@MainActivity, 4))
+            setPadding(0, UiTheme.dp(this@MainActivity, 2), 0, 0)
         }
-        cartCard.addView(cartNameText)
-
-        cartCard.addView(TextView(this).apply {
-            text = "Supports GBA ROMs up to 64 MiB & GBA Video. Tap \"Start GBA game.\" inside the DS menu."
-            textSize = 12.5f
-            setTextColor(UiTheme.TEXT_SECONDARY)
-            setLineSpacing(UiTheme.dpf(this@MainActivity, 2f), 1f)
-            setPadding(0, 0, 0, UiTheme.dp(this@MainActivity, 14))
-        })
-
-        val cartBtnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        insertCartButton = UiTheme.makeActionButton(
-            context = this,
-            label = "Insert GBA",
-            fillColor = UiTheme.ACCENT_BG,
-            textColor = UiTheme.ACCENT,
-            strokeColor = UiTheme.ACCENT_BORDER,
-            heightDp = 46,
-            onClick = { openFilePicker(REQUEST_GBA_CART) }
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        ejectCartButton = UiTheme.makeActionButton(
+        stripTextCol.addView(cartStripTitle)
+        cartStripPill = UiTheme.makePill(this, "EMPTY", UiTheme.TEXT_SECONDARY, UiTheme.NEUTRAL_BG, UiTheme.NEUTRAL_BORDER)
+        ejectCartBtn = UiTheme.makeActionButton(
             context = this,
             label = "Eject",
             fillColor = UiTheme.DANGER_BG,
             textColor = UiTheme.DANGER,
             strokeColor = UiTheme.DANGER_BORDER,
-            heightDp = 46,
+            radiusDp = 999f,
+            heightDp = 32,
             onClick = ::ejectCartridge
         ).apply {
+            textSize = 11.5f
+            setPadding(
+                UiTheme.dp(this@MainActivity, 12),
+                UiTheme.dp(this@MainActivity, 4),
+                UiTheme.dp(this@MainActivity, 12),
+                UiTheme.dp(this@MainActivity, 4)
+            )
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = UiTheme.dp(this@MainActivity, 10) }
+            ).apply { marginStart = UiTheme.dp(this@MainActivity, 8) }
             visibility = View.GONE
         }
-        cartBtnRow.addView(insertCartButton)
-        cartBtnRow.addView(ejectCartButton)
-        cartCard.addView(cartBtnRow)
-        content.addView(cartCard)
+        cartStrip.addView(stripTextCol)
+        cartStrip.addView(cartStripPill)
+        cartStrip.addView(ejectCartBtn)
+        content.addView(cartStrip)
 
-        // Library & Configuration Card
-        val moreCard = makeCard(paddingH = 18, paddingV = 14, bottomMargin = 16)
-        moreCard.addView(UiTheme.makeMicroLabel(this, "Library & Setup", UiTheme.TEXT_MUTED).apply {
-            setPadding(0, UiTheme.dp(this@MainActivity, 4), 0, UiTheme.dp(this@MainActivity, 10))
-        })
-
-        // Import DS ROM tile (disabled / coming soon)
-        val romRow = makeListRow(
-            title = "Import DS ROM",
-            subtitle = "DS game loading is in development",
-            trailingPill = UiTheme.makePill(
-                this,
-                "SOON",
-                UiTheme.TEXT_MUTED,
-                UiTheme.NEUTRAL_BG,
-                UiTheme.BORDER
-            ),
-            enabled = false,
-            onClick = { message("ROM importing is not available yet.") }
-        )
-        moreCard.addView(romRow)
-
-        moreCard.addView(View(this).apply {
-            setBackgroundColor(UiTheme.BORDER)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                UiTheme.dp(this@MainActivity, 1)
-            ).apply {
-                topMargin = UiTheme.dp(this@MainActivity, 10)
-                bottomMargin = UiTheme.dp(this@MainActivity, 10)
-            }
-        })
-
-        // Settings & BIOS tile
-        val settingsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            isFocusable = true
-            background = UiTheme.rippleCard(
-                this@MainActivity,
-                14f,
-                Color.TRANSPARENT,
-                Color.TRANSPARENT,
-                0f
-            )
-            setPadding(
-                UiTheme.dp(this@MainActivity, 4),
-                UiTheme.dp(this@MainActivity, 8),
-                UiTheme.dp(this@MainActivity, 4),
-                UiTheme.dp(this@MainActivity, 8)
-            )
-            setOnClickListener { openSettings() }
-        }
-        val settingsTextCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        settingsTextCol.addView(TextView(this).apply {
-            text = "BIOS & Display Settings"
-            textSize = 15f
-            setTextColor(UiTheme.TEXT_PRIMARY)
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        })
-        settingsSummaryText = TextView(this).apply {
-            text = ""
-            textSize = 12.5f
-            setTextColor(UiTheme.TEXT_SECONDARY)
-            setPadding(0, UiTheme.dp(this@MainActivity, 2), 0, 0)
-        }
-        settingsTextCol.addView(settingsSummaryText)
-        settingsRow.addView(settingsTextCol)
-        settingsRow.addView(TextView(this).apply {
-            text = "›"
-            textSize = 24f
-            setTextColor(UiTheme.TEXT_SECONDARY)
-            setPadding(UiTheme.dp(this@MainActivity, 10), 0, UiTheme.dp(this@MainActivity, 4), 0)
-        })
-        moreCard.addView(settingsRow)
-        content.addView(moreCard)
-
-        // Spacer + Subtle Footer
-        content.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
-        })
+        // Spacer + Footer
+        content.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 0, 1f) })
         content.addView(TextView(this).apply {
-            text = "HybridEmu  •  Nintendo DS & GBA"
+            text = "HybridEmu  •  DS Mode & Game Boy Advance"
             textSize = 12f
             setTextColor(UiTheme.TEXT_MUTED)
             gravity = Gravity.CENTER
-            setPadding(0, UiTheme.dp(this@MainActivity, 12), 0, 0)
+            setPadding(0, UiTheme.dp(this@MainActivity, 16), 0, 0)
         })
     }
 
-    private fun makeCard(paddingH: Int, paddingV: Int, bottomMargin: Int): LinearLayout =
+    private fun makeHeaderIconButton(iconRes: Int, description: String, onClick: () -> Unit): ImageButton =
+        ImageButton(this).apply {
+            setImageResource(iconRes)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = description
+            background = UiTheme.rippleCard(this@MainActivity, 999f, UiTheme.SURFACE, UiTheme.BORDER, 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                UiTheme.dp(this@MainActivity, 46),
+                UiTheme.dp(this@MainActivity, 46)
+            )
+            val p = UiTheme.dp(this@MainActivity, 11)
+            setPadding(p, p, p, p)
+            setOnClickListener { onClick() }
+        }
+
+    private fun makeCard(fillColor: Int, strokeColor: Int, bottomMargin: Int): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiTheme.cardDrawable(this@MainActivity, 22f)
+            background = UiTheme.cardDrawable(this@MainActivity, 22f, fillColor, strokeColor, 1f)
             setPadding(
-                UiTheme.dp(this@MainActivity, paddingH),
-                UiTheme.dp(this@MainActivity, paddingV),
-                UiTheme.dp(this@MainActivity, paddingH),
-                UiTheme.dp(this@MainActivity, paddingV)
+                UiTheme.dp(this@MainActivity, 20),
+                UiTheme.dp(this@MainActivity, 18),
+                UiTheme.dp(this@MainActivity, 20),
+                UiTheme.dp(this@MainActivity, 20)
             )
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -420,117 +427,28 @@ class MainActivity : Activity() {
             ).apply { this.bottomMargin = UiTheme.dp(this@MainActivity, bottomMargin) }
         }
 
-    private fun makeListRow(
-        title: String,
-        subtitle: String,
-        trailingPill: TextView,
-        enabled: Boolean,
-        onClick: () -> Unit
-    ): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            alpha = if (enabled) 1f else 0.52f
-            setPadding(
-                UiTheme.dp(this@MainActivity, 4),
-                UiTheme.dp(this@MainActivity, 6),
-                UiTheme.dp(this@MainActivity, 4),
-                UiTheme.dp(this@MainActivity, 6)
-            )
-            if (enabled) {
-                setOnClickListener { onClick() }
-            }
-            val col = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(TextView(this@MainActivity).apply {
-                text = title
-                textSize = 15f
-                setTextColor(UiTheme.TEXT_PRIMARY)
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            })
-            col.addView(TextView(this@MainActivity).apply {
-                text = subtitle
-                textSize = 12.5f
-                setTextColor(UiTheme.TEXT_SECONDARY)
-                setPadding(0, UiTheme.dp(this@MainActivity, 2), 0, 0)
-            })
-            addView(col)
-            addView(trailingPill)
-        }
+    private fun openLibrary() {
+        startActivity(Intent(this, LibraryActivity::class.java))
+    }
 
     private fun openSettings() {
         startActivity(Intent(this, SettingsActivity::class.java))
     }
 
-    private fun isExtractedDsReady(): Boolean =
-        File(biosDirectory, "bios7.bin").isFile &&
-            File(biosDirectory, "bios9.bin").isFile &&
-            File(biosDirectory, "firmware.bin").isFile
-
-    private fun isDsReady(): Boolean =
-        isExtractedDsReady() || File(biosDirectory, "DS.zip").isFile
-
-    private fun bootIntoBios() {
-        val skinChoice = preferences.getInt(SettingsActivity.KEY_SKIN, 0).coerceIn(0, 2)
-        val filterChoice = preferences.getInt(SettingsActivity.KEY_FILTER, 0).coerceIn(0, 3)
-        val utcOffsetSecs = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
-
-        val dsPath = when {
-            isExtractedDsReady() -> biosDirectory.absolutePath
-            File(biosDirectory, "DS.zip").isFile -> File(biosDirectory, "DS.zip").absolutePath
-            else -> {
-                message("Import DS.zip in Settings first.")
-                return
-            }
-        }
-        val gbaBios = File(biosDirectory, "gba_bios.bin")
-        val intent = Intent(this, EmulatorActivity::class.java).apply {
-            putExtra(EmulatorActivity.EXTRA_DS_ZIP_PATH, dsPath)
-            putExtra(
-                EmulatorActivity.EXTRA_GBA_BIOS_PATH,
-                if (gbaBios.isFile) gbaBios.absolutePath else ""
-            )
-            putExtra(
-                EmulatorActivity.EXTRA_GBA_CART_PATH,
-                if (slot2File.isFile) slot2File.absolutePath else ""
-            )
-            putExtra(EmulatorActivity.EXTRA_UTC_OFFSET_SECS, utcOffsetSecs)
-            putExtra(EmulatorActivity.EXTRA_DISPLAY_FILTER, filterChoice)
-            putExtra(EmulatorActivity.EXTRA_BUTTON_SKIN, skinChoice)
-        }
-        startActivity(intent)
-    }
-
-    private fun ejectCartridge() {
-        if (slot2File.exists()) {
-            slot2File.delete()
-        }
-        preferences.edit().remove(KEY_CART_NAME).apply()
-        refreshUi()
-        message("GBA cartridge ejected.")
-    }
-
-    private fun openFilePicker(requestCode: Int) {
+    private fun openGbaPicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
         }
-        startActivityForResult(intent, requestCode)
+        startActivityForResult(intent, REQUEST_GBA_CART)
     }
 
     @Deprecated("Uses the platform document picker for broad Android compatibility.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data?.data == null) return
-        val uri = data.data ?: return
-        try {
-            if (requestCode == REQUEST_GBA_CART) {
-                insertCartridgeAsync(uri)
-            }
-        } catch (error: Exception) {
-            message("Import failed: ${error.message ?: "unknown error"}")
+        if (requestCode == REQUEST_GBA_CART) {
+            insertCartridgeAsync(data.data!!)
         }
     }
 
@@ -549,9 +467,9 @@ class MainActivity : Activity() {
 
     private fun insertCartridgeAsync(uri: Uri) {
         val displayName = queryDisplayName(uri)
-        insertCartButton.isEnabled = false
-        insertCartButton.alpha = 0.55f
-        cartNameText.text = "Inserting $displayName…"
+        cartStrip.isEnabled = false
+        cartStrip.alpha = 0.65f
+        cartStripTitle.text = "Inserting $displayName…"
 
         Thread({
             try {
@@ -592,78 +510,155 @@ class MainActivity : Activity() {
                 } finally {
                     if (temp.exists()) temp.delete()
                 }
-                preferences.edit().putString(KEY_CART_NAME, displayName).apply()
+                preferences.edit().putString(LibraryActivity.KEY_CART_NAME, displayName).apply()
                 runOnUiThread {
-                    insertCartButton.isEnabled = true
-                    insertCartButton.alpha = 1f
+                    cartStrip.isEnabled = true
+                    cartStrip.alpha = 1f
                     refreshUi()
                     val mb = (total / (1024 * 1024)).coerceAtLeast(1)
-                    message("Inserted $displayName ($mb MiB).")
+                    Toast.makeText(this, "Inserted $displayName ($mb MiB).", Toast.LENGTH_LONG).show()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
-                    insertCartButton.isEnabled = true
-                    insertCartButton.alpha = 1f
+                    cartStrip.isEnabled = true
+                    cartStrip.alpha = 1f
                     refreshUi()
-                    message("Insert failed: ${error.message ?: "unknown error"}")
+                    Toast.makeText(this, "Insert failed: ${error.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
                 }
             }
         }, "HybridEmu-InsertCart").start()
     }
 
+    private fun ejectCartridge() {
+        if (slot2File.exists()) slot2File.delete()
+        preferences.edit().remove(LibraryActivity.KEY_CART_NAME).apply()
+        refreshUi()
+        Toast.makeText(this, "GBA cartridge ejected.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun isExtractedDsReady(): Boolean =
+        File(biosDirectory, "bios7.bin").isFile &&
+            File(biosDirectory, "bios9.bin").isFile &&
+            File(biosDirectory, "firmware.bin").isFile
+
+    private fun isDsReady(): Boolean =
+        isExtractedDsReady() || File(biosDirectory, "DS.zip").isFile
+
+    private fun isGbaBiosReady(): Boolean =
+        File(biosDirectory, "gba_bios.bin").isFile
+
+    private fun bootIntoDsMode() {
+        val skinChoice = preferences.getInt(SettingsActivity.KEY_SKIN, 0).coerceIn(0, 2)
+        val filterChoice = preferences.getInt(SettingsActivity.KEY_FILTER, 0).coerceIn(0, 3)
+        val utcOffsetSecs = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+
+        val dsPath = when {
+            isExtractedDsReady() -> biosDirectory.absolutePath
+            File(biosDirectory, "DS.zip").isFile -> File(biosDirectory, "DS.zip").absolutePath
+            else -> {
+                Toast.makeText(this, "Import DS.zip in Settings first.", Toast.LENGTH_LONG).show()
+                return
+            }
+        }
+        val gbaBios = File(biosDirectory, "gba_bios.bin")
+        val intent = Intent(this, EmulatorActivity::class.java).apply {
+            putExtra(EmulatorActivity.EXTRA_DS_ZIP_PATH, dsPath)
+            putExtra(EmulatorActivity.EXTRA_STANDALONE_GBA, false)
+            putExtra(
+                EmulatorActivity.EXTRA_GBA_BIOS_PATH,
+                if (gbaBios.isFile) gbaBios.absolutePath else ""
+            )
+            putExtra(
+                EmulatorActivity.EXTRA_GBA_CART_PATH,
+                if (slot2File.isFile) slot2File.absolutePath else ""
+            )
+            putExtra(EmulatorActivity.EXTRA_UTC_OFFSET_SECS, utcOffsetSecs)
+            putExtra(EmulatorActivity.EXTRA_DISPLAY_FILTER, filterChoice)
+            putExtra(EmulatorActivity.EXTRA_BUTTON_SKIN, skinChoice)
+        }
+        startActivity(intent)
+    }
+
+    private fun bootIntoGbaBios() {
+        val gbaBios = File(biosDirectory, "gba_bios.bin")
+        if (!gbaBios.isFile) {
+            Toast.makeText(this, "Import gba_bios.bin in Settings first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val skinChoice = preferences.getInt(SettingsActivity.KEY_SKIN, 0).coerceIn(0, 2)
+        val filterChoice = preferences.getInt(SettingsActivity.KEY_FILTER, 0).coerceIn(0, 3)
+        val intent = Intent(this, EmulatorActivity::class.java).apply {
+            putExtra(EmulatorActivity.EXTRA_STANDALONE_GBA, true)
+            putExtra(EmulatorActivity.EXTRA_GBA_BIOS_PATH, gbaBios.absolutePath)
+            putExtra(
+                EmulatorActivity.EXTRA_GBA_CART_PATH,
+                if (slot2File.isFile) slot2File.absolutePath else ""
+            )
+            putExtra(EmulatorActivity.EXTRA_DISPLAY_FILTER, filterChoice)
+            putExtra(EmulatorActivity.EXTRA_BUTTON_SKIN, skinChoice)
+        }
+        startActivity(intent)
+    }
+
     private fun refreshUi() {
         val dsReady = isDsReady()
-        val gbaBiosReady = File(biosDirectory, "gba_bios.bin").isFile
-
-        heroBadgeView.setReady(dsReady)
+        dsBadgeView.setReady(dsReady)
         if (dsReady) {
-            UiTheme.stylePill(heroStatusPill, this, "● READY", UiTheme.ACCENT, UiTheme.ACCENT_BG, UiTheme.ACCENT_BORDER)
-            heroSubtitle.text = "Boot straight into the real DS firmware menu"
-            bootBiosButton.isEnabled = true
-            bootBiosButton.alpha = 1f
-            setupBiosLink.visibility = View.GONE
+            UiTheme.stylePill(dsStatusPill, this, "● READY", UiTheme.ACCENT, UiTheme.ACCENT_BG, UiTheme.ACCENT_BORDER)
+            dsSubtitle.text = "Boot into DS Mode with the R4 Card inserted"
+            bootDsButton.isEnabled = true
+            bootDsButton.alpha = 1f
+            setupDsLink.visibility = View.GONE
         } else {
-            UiTheme.stylePill(heroStatusPill, this, "● BIOS REQUIRED", UiTheme.WARN, UiTheme.WARN_BG, UiTheme.WARN_BORDER)
-            heroSubtitle.text = "Import DS.zip in Settings to extract BIOS files into HybridEmu/"
-            bootBiosButton.isEnabled = false
-            bootBiosButton.alpha = 0.42f
-            setupBiosLink.visibility = View.VISIBLE
+            UiTheme.stylePill(dsStatusPill, this, "● BIOS REQUIRED", UiTheme.WARN, UiTheme.WARN_BG, UiTheme.WARN_BORDER)
+            dsSubtitle.text = "Import DS.zip in Settings to extract BIOS files into HybridEmu/"
+            bootDsButton.isEnabled = false
+            bootDsButton.alpha = 0.42f
+            setupDsLink.visibility = View.VISIBLE
+        }
+
+        val gbaReady = isGbaBiosReady()
+        gbaBadgeView.setReady(gbaReady)
+        if (gbaReady) {
+            UiTheme.stylePill(
+                gbaStatusPill,
+                this,
+                "● READY",
+                Color.parseColor("#9CC0FF"),
+                Color.parseColor("#1A3570"),
+                Color.parseColor("#3565C7")
+            )
+            gbaSubtitle.text = if (slot2File.isFile) {
+                "Boots GBA BIOS into your inserted cartridge"
+            } else {
+                "Boots into the Cobalt Blue GBA SP BIOS screen"
+            }
+            bootGbaButton.isEnabled = true
+            bootGbaButton.alpha = 1f
+            setupGbaLink.visibility = View.GONE
+        } else {
+            UiTheme.stylePill(gbaStatusPill, this, "● BIOS REQUIRED", UiTheme.WARN, UiTheme.WARN_BG, UiTheme.WARN_BORDER)
+            gbaSubtitle.text = "Import 16 KiB gba_bios.bin in Settings to boot GBA SP"
+            bootGbaButton.isEnabled = false
+            bootGbaButton.alpha = 0.42f
+            setupGbaLink.visibility = View.VISIBLE
         }
 
         val hasCart = slot2File.isFile
-        val cartName = preferences.getString(KEY_CART_NAME, "slot2.gba").orEmpty()
         if (hasCart) {
             val mb = (slot2File.length() / (1024 * 1024)).coerceAtLeast(1)
-            UiTheme.stylePill(cartPill, this, "INSERTED • ${mb} MiB", UiTheme.ACCENT, UiTheme.ACCENT_BG, UiTheme.ACCENT_BORDER)
-            cartNameText.text = cartName
-            ejectCartButton.visibility = View.VISIBLE
+            val cartName = preferences.getString(LibraryActivity.KEY_CART_NAME, "slot2.gba").orEmpty()
+            cartStripTitle.text = cartName
+            UiTheme.stylePill(cartStripPill, this, "${mb} MiB", UiTheme.ACCENT, UiTheme.ACCENT_BG, UiTheme.ACCENT_BORDER)
+            ejectCartBtn.visibility = View.VISIBLE
         } else {
-            UiTheme.stylePill(cartPill, this, "EMPTY", UiTheme.TEXT_SECONDARY, UiTheme.NEUTRAL_BG, UiTheme.NEUTRAL_BORDER)
-            cartNameText.text = "No GBA cartridge inserted"
-            ejectCartButton.visibility = View.GONE
+            cartStripTitle.text = "Tap to insert a GBA ROM"
+            UiTheme.stylePill(cartStripPill, this, "EMPTY", UiTheme.TEXT_SECONDARY, UiTheme.NEUTRAL_BG, UiTheme.NEUTRAL_BORDER)
+            ejectCartBtn.visibility = View.GONE
         }
-
-        val skinLabel = when (preferences.getInt(SettingsActivity.KEY_SKIN, 0)) {
-            1 -> "Neon"
-            2 -> "Minimal"
-            else -> "Classic"
-        }
-        val filterLabel = when (preferences.getInt(SettingsActivity.KEY_FILTER, 0)) {
-            1 -> "Bilinear"
-            2 -> "Scanlines"
-            3 -> "LCD grid"
-            else -> "Nearest"
-        }
-        val dsLabel = if (dsReady) "Ready" else "Missing"
-        val gbaLabel = if (gbaBiosReady) "Ready" else "Optional"
-        settingsSummaryText.text = "DS BIOS: $dsLabel  •  GBA BIOS: $gbaLabel  •  $skinLabel / $filterLabel"
     }
 
-    private fun message(value: String) {
-        Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    }
-
-    /** Lightweight stylized dual-screen DS icon drawn in code with zero bitmap assets. */
+    /** Lightweight stylized dual-screen DS icon drawn in code. */
     private class DualScreenIconView(context: Context) : View(context) {
         private var ready = false
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiTheme.SURFACE_ALT }
@@ -672,12 +667,11 @@ class MainActivity : Activity() {
             color = UiTheme.BORDER
             strokeWidth = UiTheme.dpf(context, 1.5f)
         }
-        private val screenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiTheme.ACCENT_BG }
-        private val hingePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiTheme.ACCENT }
+        private val screenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val hingePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val screenStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = UiTheme.dpf(context, 1.5f)
-            color = UiTheme.ACCENT
         }
         private val rect = RectF()
 
@@ -724,9 +718,82 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Stylized Cobalt Blue Game Boy Advance SP clamshell icon matching the reference photo. */
+    private class GbaSpIconView(context: Context) : View(context) {
+        private var ready = false
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.parseColor("#3565C7")
+            strokeWidth = UiTheme.dpf(context, 1.5f)
+        }
+        private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(24, 27, 32) }
+        private val lcdPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val hingePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(18, 48, 128) }
+        private val greyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(112, 118, 128) }
+        private val rect = RectF()
+
+        fun setReady(isReady: Boolean) {
+            if (ready != isReady) {
+                ready = isReady
+                invalidate()
+            }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            bgPaint.shader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                intArrayOf(Color.rgb(52, 108, 214), Color.rgb(24, 62, 154)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val r = UiTheme.dpf(context, 16f)
+            rect.set(1f, 1f, w - 1f, h - 1f)
+            canvas.drawRoundRect(rect, r, r, bgPaint)
+            canvas.drawRoundRect(rect, r, r, borderPaint)
+
+            // Upper screen bezel + 3:2 inner screen
+            val bw = w * 0.62f
+            val bh = h * 0.36f
+            val bl = (w - bw) * 0.5f
+            val bt = h * 0.14f
+            rect.set(bl, bt, bl + bw, bt + bh)
+            canvas.drawRoundRect(rect, UiTheme.dpf(context, 4f), UiTheme.dpf(context, 4f), bezelPaint)
+
+            lcdPaint.color = if (ready) Color.parseColor("#6EA4FF") else Color.parseColor("#384152")
+            val pad = UiTheme.dpf(context, 3f)
+            rect.set(bl + pad, bt + pad, bl + bw - pad, bt + bh - pad * 1.4f)
+            canvas.drawRect(rect, lcdPaint)
+
+            // Hinge line
+            val hy = h * 0.555f
+            rect.set(w * 0.14f, hy - 2f, w * 0.86f, hy + 2f)
+            canvas.drawRoundRect(rect, 2f, 2f, hingePaint)
+
+            // Lower deck D-Pad (left), brightness dot (top center), B/A dots (right)
+            val dpadCx = w * 0.30f
+            val dpadCy = h * 0.72f
+            val arm = w * 0.085f
+            val th = w * 0.052f
+            rect.set(dpadCx - th * 0.5f, dpadCy - arm, dpadCx + th * 0.5f, dpadCy + arm)
+            canvas.drawRoundRect(rect, 2f, 2f, greyPaint)
+            rect.set(dpadCx - arm, dpadCy - th * 0.5f, dpadCx + arm, dpadCy + th * 0.5f)
+            canvas.drawRoundRect(rect, 2f, 2f, greyPaint)
+
+            canvas.drawCircle(w * 0.50f, h * 0.64f, w * 0.028f, greyPaint)
+            canvas.drawCircle(w * 0.65f, h * 0.74f, w * 0.044f, greyPaint)
+            canvas.drawCircle(w * 0.76f, h * 0.69f, w * 0.044f, greyPaint)
+        }
+    }
+
     companion object {
         private const val REQUEST_GBA_CART = 13
         private const val MAX_GBA_CART_BYTES = 64L * 1024 * 1024
-        private const val KEY_CART_NAME = "slot2_cart_name"
     }
 }

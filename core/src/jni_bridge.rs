@@ -9,6 +9,7 @@ use crate::bios::{
     extract_ds_archive, load_ds_archive, load_ds_dir, validate_ds_archive, validate_gba_bios,
     GBA_BIOS_SIZE,
 };
+use crate::nds_rom::{read_nds_rom_info, validate_nds_rom};
 use crate::splash::SplashAnim;
 use crate::system::HybridSystem;
 
@@ -89,6 +90,45 @@ pub extern "system" fn Java_com_hybridemu_SettingsActivity_validateGbaBios(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_hybridemu_LibraryActivity_validateNdsRom(
+    env: JNIEnv,
+    _this: JObject,
+    path: JString,
+) -> jstring {
+    validate_path(env, path, validate_nds_rom)
+}
+
+/// Returns `"<title>\t<game_code>\t<has_icon:0|1>"` and fills `icon_out` (length >= 1024) with ARGB8888 pixels.
+#[no_mangle]
+pub extern "system" fn Java_com_hybridemu_LibraryActivity_readNdsRomMeta(
+    mut env: JNIEnv,
+    _this: JObject,
+    path: JString,
+    icon_out: JIntArray,
+) -> jstring {
+    let info = match env.get_string(&path) {
+        Ok(s) => read_nds_rom_info(Path::new(&s.to_string_lossy().into_owned())),
+        Err(_) => Err("Could not read path.".to_owned()),
+    };
+    let result = match info {
+        Ok(meta) => {
+            if meta.has_icon && meta.icon_argb.len() == 1024 {
+                let pixels_i32: Vec<i32> = meta.icon_argb.iter().map(|&p| p as i32).collect();
+                let _ = env.set_int_array_region(&icon_out, 0, &pixels_i32);
+            }
+            let safe_title = meta.title.replace('\t', " ");
+            let safe_code = meta.game_code.replace('\t', " ");
+            let flag = if meta.has_icon { "1" } else { "0" };
+            format!("{safe_title}\t{safe_code}\t{flag}")
+        }
+        Err(_) => String::new(),
+    };
+    env.new_string(result)
+        .map(|v| v.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeCreate(
     mut env: JNIEnv,
     _this: JObject,
@@ -122,6 +162,8 @@ pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeCreate(
         Ok(bios) => {
             set_last_error("");
             let mut sys = Box::new(HybridSystem::new(bios, gba_bios));
+            let r4_dir = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+            sys.insert_slot1_r4_from_dir(r4_dir);
             sys.set_rtc_utc_offset_secs(utc_offset_secs as i64);
             Box::into_raw(sys) as jlong
         }
@@ -130,6 +172,55 @@ pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeCreate(
             0
         }
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_hybridemu_EmulatorActivity_nativeCreateGba(
+    mut env: JNIEnv,
+    _this: JObject,
+    gba_bios_path: JString,
+    gba_cart_path: JString,
+) -> jlong {
+    let bios_path = match env.get_string(&gba_bios_path) {
+        Ok(v) => v.to_string_lossy().into_owned(),
+        Err(e) => {
+            set_last_error(format!("Could not read GBA BIOS path: {e}"));
+            return 0;
+        }
+    };
+    let bios = match std::fs::read(&bios_path) {
+        Ok(b) if b.len() as u64 == GBA_BIOS_SIZE => b,
+        Ok(b) => {
+            set_last_error(format!(
+                "GBA BIOS must be exactly {GBA_BIOS_SIZE} bytes (got {}).",
+                b.len()
+            ));
+            return 0;
+        }
+        Err(e) => {
+            set_last_error(format!("Cannot read gba_bios.bin: {e}"));
+            return 0;
+        }
+    };
+    let (rom, save_dir) = env
+        .get_string(&gba_cart_path)
+        .ok()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .map(|p| {
+            let path = PathBuf::from(&p);
+            let dir = path.parent().map(|d| d.join("saves"));
+            let data = std::fs::read(&path)
+                .ok()
+                .filter(|r| r.len() >= 0xC0 && r.len() <= 64 * 1024 * 1024)
+                .unwrap_or_default();
+            (data, dir)
+        })
+        .unwrap_or_default();
+
+    set_last_error("");
+    let sys = Box::new(HybridSystem::new_gba_with_save_dir(bios, rom, save_dir));
+    Box::into_raw(sys) as jlong
 }
 
 #[no_mangle]

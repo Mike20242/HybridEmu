@@ -140,7 +140,7 @@ class SettingsActivity : Activity() {
         biosCard.addView(biosHeader)
 
         biosCard.addView(TextView(this).apply {
-            text = "Nintendo DS BIOS (Required)"
+            text = "DS Mode (Required)"
             textSize = 17f
             setTextColor(UiTheme.TEXT_PRIMARY)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)

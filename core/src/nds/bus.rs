@@ -6,6 +6,7 @@ use crate::nds::gpu3d::Gpu3d;
 use crate::nds::ipc::Ipc;
 use crate::nds::math::MathUnit;
 use crate::nds::rtc::Rtc;
+use crate::nds::slot1::Slot1Card;
 use crate::nds::spi::Spi;
 use crate::nds::spu::Spu;
 use crate::nds::timers::Timers;
@@ -87,6 +88,8 @@ pub struct Bus {
     pub rom_words_left: u32,
 
     pub wifi: Wifi,
+    /// Inserted Slot-1 DS cartridge (pre-populated with the virtual R4 card).
+    pub slot1: Option<Slot1Card>,
     /// Optional inserted Slot-2 GBA cartridge ROM (up to 64 MiB).
     pub gba_rom: Option<Vec<u8>>,
     /// Set to `true` when ARM7 writes `0x40` to `HALTCNT` (switch hardware into GBA mode).
@@ -152,6 +155,7 @@ impl Bus {
             romctrl: 0,
             rom_words_left: 0,
             wifi: Wifi::default(),
+            slot1: Some(Slot1Card::new_r4(None)),
             gba_rom: None,
             enter_gba_mode: false,
             cp15: Cp15::default(),
@@ -1051,6 +1055,8 @@ impl Bus {
             0x184 => self.ipc.read_fifo_cnt(0) as u32,
             0x1A0 => (self.auxspicnt as u32) | ((self.auxspidata as u32) << 16),
             0x1A4 => self.romctrl,
+            0x1A8 => self.read_card_cmd_word(0),
+            0x1AC => self.read_card_cmd_word(4),
             0x204 => self.exmem_cnt as u32,
             0x208 => self.ime9,
             0x210 => self.ie9,
@@ -1088,6 +1094,7 @@ impl Bus {
 
     fn io_write8_9(&mut self, off: u32, val: u8) {
         match off {
+            0x1A8..=0x1AF => self.write_card_cmd_byte((off - 0x1A8) as usize, val),
             0x240..=0x243 => self.vram_cnt[(off - 0x240) as usize] = val,
             0x244..=0x246 => self.vram_cnt[(off - 0x240) as usize] = val,
             0x247 => self.wram_cnt = val & 3,
@@ -1147,6 +1154,11 @@ impl Bus {
             }
             0x1A0 => self.auxspicnt = val,
             0x1A2 => self.auxspidata = val as u8,
+            0x1A8..=0x1AE => {
+                let i = (off - 0x1A8) as usize;
+                self.write_card_cmd_byte(i, val as u8);
+                self.write_card_cmd_byte(i + 1, (val >> 8) as u8);
+            }
             0x204 => {
                 self.exmem_cnt = (self.exmem_cnt & !0x88FF) | (val & 0x88FF);
                 self.exmem_stat = (self.exmem_stat & !0x00FF) | (val & 0x00FF);
@@ -1208,6 +1220,8 @@ impl Bus {
                 }
             }
             0x1A4 => self.write_romctrl(val, true),
+            0x1A8 => self.write_card_cmd_word(0, val),
+            0x1AC => self.write_card_cmd_word(4, val),
             0x208 => self.ime9 = val & 1,
             0x210 => self.ie9 = val,
             0x214 => self.if9 &= !val,
@@ -1285,6 +1299,8 @@ impl Bus {
             0x184 => self.ipc.read_fifo_cnt(1) as u32,
             0x1A0 => (self.auxspicnt as u32) | ((self.auxspidata as u32) << 16),
             0x1A4 => self.romctrl,
+            0x1A8 => self.read_card_cmd_word(0),
+            0x1AC => self.read_card_cmd_word(4),
             0x1C0 => (self.spi.read_cnt() as u32) | ((self.spi.data as u32) << 16),
             0x204 => self.exmem_stat as u32,
             0x208 => self.ime7,
@@ -1316,6 +1332,7 @@ impl Bus {
     fn io_write8_7(&mut self, off: u32, val: u8) {
         match off {
             0x138 => self.rtc.write(val),
+            0x1A8..=0x1AF => self.write_card_cmd_byte((off - 0x1A8) as usize, val),
             0x1C2 => {
                 if self.spi.write_data(val) {
                     self.if7 |= 1 << 23;
@@ -1393,6 +1410,11 @@ impl Bus {
             }
             0x1A0 => self.auxspicnt = val,
             0x1A2 => self.auxspidata = val as u8,
+            0x1A8..=0x1AE => {
+                let i = (off - 0x1A8) as usize;
+                self.write_card_cmd_byte(i, val as u8);
+                self.write_card_cmd_byte(i + 1, (val >> 8) as u8);
+            }
             0x1C0 => self.spi.write_cnt(val),
             0x1C2 => {
                 if self.spi.write_data(val as u8) {
@@ -1455,6 +1477,8 @@ impl Bus {
                 }
             }
             0x1A4 => self.write_romctrl(val, false),
+            0x1A8 => self.write_card_cmd_word(0, val),
+            0x1AC => self.write_card_cmd_word(4, val),
             0x208 => self.ime7 = val & 1,
             0x210 => self.ie7 = val,
             0x214 => self.if7 &= !val,
@@ -1476,6 +1500,34 @@ impl Bus {
         }
     }
 
+    fn read_card_cmd_word(&self, start: usize) -> u32 {
+        if let Some(card) = &self.slot1 {
+            u32::from_le_bytes([
+                card.cmd[start],
+                card.cmd[start + 1],
+                card.cmd[start + 2],
+                card.cmd[start + 3],
+            ])
+        } else {
+            0
+        }
+    }
+
+    fn write_card_cmd_byte(&mut self, idx: usize, val: u8) {
+        if let Some(card) = &mut self.slot1 {
+            if idx < 8 {
+                card.cmd[idx] = val;
+            }
+        }
+    }
+
+    fn write_card_cmd_word(&mut self, start: usize, val: u32) {
+        if let Some(card) = &mut self.slot1 {
+            let b = val.to_le_bytes();
+            card.cmd[start..start + 4].copy_from_slice(&b);
+        }
+    }
+
     fn write_romctrl(&mut self, val: u32, is_arm9: bool) {
         if (val & (1 << 31)) == 0 {
             self.romctrl = val & !(1 << 23);
@@ -1488,6 +1540,9 @@ impl Bus {
             7 => 1,
             n => (0x100u32 << (n - 1)) / 4,
         };
+        if let Some(card) = &mut self.slot1 {
+            card.start_command();
+        }
         if words == 0 {
             self.romctrl = val & !((1 << 31) | (1 << 23));
             self.rom_words_left = 0;
@@ -1503,10 +1558,31 @@ impl Bus {
         } else {
             self.rom_words_left = words;
             self.romctrl = val | (1 << 23) | (1 << 31);
+            // Trigger any DMA channel armed for DS Slot-1 Game Card transfers.
+            if is_arm9 {
+                let dma = self.dma9.trigger_mode(5);
+                for ch in 0..4 {
+                    if dma[ch] && self.rom_words_left > 0 {
+                        self.run_dma9(ch);
+                    }
+                }
+            } else {
+                let dma = self.dma7.trigger_mode(2);
+                for ch in 0..4 {
+                    if dma[ch] && self.rom_words_left > 0 {
+                        self.run_dma7(ch);
+                    }
+                }
+            }
         }
     }
 
     fn read_gamecard_data(&mut self, is_arm9: bool) -> u32 {
+        let word = self
+            .slot1
+            .as_mut()
+            .map(|card| card.read_word())
+            .unwrap_or(0xFFFF_FFFF);
         if self.rom_words_left > 0 {
             self.rom_words_left -= 1;
             if self.rom_words_left == 0 {
@@ -1522,7 +1598,7 @@ impl Bus {
                 }
             }
         }
-        0xFFFF_FFFF
+        word
     }
 
     // --- DMA Execution ---
